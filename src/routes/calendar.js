@@ -1,32 +1,34 @@
 import express from 'express';
-import { 
-  getCalendarEvents, 
-  getMultiAccountCalendarEvents, 
+import {
+  getCalendarEvents,
+  getMultiAccountCalendarEvents,
   getStoredCalendarEvents,
   syncCalendarEvents
 } from '../controllers/calendarController.js';
 import { authenticateUser } from '../middleware/auth.js';
-import Token from '../models/Token.js';
+import { rateLimit } from '../middleware/rateLimit.js';
 
 const router = express.Router();
 
 // Apply authentication middleware to all routes
 router.use(authenticateUser);
 
+// Provider calls (events, multi, sync) hit Microsoft on every request: cap them per user.
+const providerCalls = rateLimit({ name: 'calendar', max: 30, windowMs: 60_000 });
+
 /**
  * GET /calendar/events
- * Get calendar events for a specific email account
+ * Get calendar events for a specific email account (the stored token of the signed-in user is used)
  * Query params: email, startDate (optional), endDate (optional)
- * Headers: x-access-token, x-provider (optional, defaults to outlook)
  */
-router.get('/events', getCalendarEvents);
+router.get('/events', providerCalls, getCalendarEvents);
 
 /**
  * POST /calendar/events/multi
- * Get calendar events for multiple email accounts
- * Body: { accounts: [{ email, accessToken, provider }], startDate (optional), endDate (optional) }
+ * Get calendar events for multiple email accounts (max 10)
+ * Body: { accounts: [{ email }], startDate (optional), endDate (optional) }
  */
-router.post('/events/multi', getMultiAccountCalendarEvents);
+router.post('/events/multi', providerCalls, getMultiAccountCalendarEvents);
 
 /**
  * GET /calendar/events/stored
@@ -37,115 +39,9 @@ router.get('/events/stored', getStoredCalendarEvents);
 
 /**
  * POST /calendar/sync
- * Sync calendar events from email provider (Outlook/Gmail)
+ * Sync calendar events from email provider (Outlook)
  * Query params: email, startDate (optional), endDate (optional)
  */
-router.post('/sync', syncCalendarEvents);
-
-/**
- * GET /calendar/debug/tokens
- * Debug endpoint to check what tokens exist for the authenticated user
- */
-router.get('/debug/tokens', async (req, res) => {
-  try {
-    const { user } = req;
-    
-    if (!user || !user.id) {
-      return res.status(401).json({
-        success: false,
-        error: 'User authentication required'
-      });
-    }
-
-    const userTokens = await Token.find({ worxstreamUserId: user.id });
-    
-    res.json({
-      success: true,
-      data: {
-        userId: user.id,
-        totalTokens: userTokens.length,
-        tokens: userTokens.map(t => ({
-          email: t.email,
-          provider: t.provider,
-          hasAccessToken: !!t.access_token,
-          hasRefreshToken: !!t.refresh_token,
-          expiresIn: t.expires_in,
-          timestamp: t.timestamp
-        }))
-      }
-    });
-  } catch (error) {
-    res.status(500).json({
-      success: false,
-      error: 'Failed to get token debug info',
-      details: error.message
-    });
-  }
-});
-
-/**
- * GET /calendar/debug/calendars
- * Debug endpoint to see all calendars for the user
- */
-router.get('/debug/calendars', async (req, res) => {
-  try {
-    const { user } = req;
-    const axios = (await import('axios')).default;
-    
-    if (!user || !user.id) {
-      return res.status(401).json({
-        success: false,
-        error: 'User authentication required'
-      });
-    }
-
-    // Get user's Outlook token
-    const userToken = await Token.findOne({ 
-      worxstreamUserId: user.id, 
-      provider: 'outlook' 
-    });
-    
-    if (!userToken) {
-      return res.status(400).json({
-        success: false,
-        error: 'No Outlook account connected'
-      });
-    }
-
-    // Fetch all calendars
-    const response = await axios.get(
-      'https://graph.microsoft.com/v1.0/me/calendars',
-      {
-        headers: {
-          'Authorization': `Bearer ${userToken.access_token}`,
-          'Content-Type': 'application/json'
-        }
-      }
-    );
-
-    res.json({
-      success: true,
-      data: {
-        totalCalendars: response.data.value.length,
-        calendars: response.data.value.map(cal => ({
-          id: cal.id,
-          name: cal.name,
-          color: cal.color,
-          isDefaultCalendar: cal.isDefaultCalendar,
-          canShare: cal.canShare,
-          canEdit: cal.canEdit,
-          owner: cal.owner?.name,
-          changeKey: cal.changeKey
-        }))
-      }
-    });
-  } catch (error) {
-    res.status(500).json({
-      success: false,
-      error: 'Failed to get calendars',
-      details: error.message
-    });
-  }
-});
+router.post('/sync', providerCalls, syncCalendarEvents);
 
 export default router;

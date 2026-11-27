@@ -14,7 +14,7 @@ const emailAccountSchema = new mongoose.Schema({
   },
   provider: {
     type: String,
-    enum: ['outlook', 'gmail'],
+    enum: ['outlook'],
     required: true
   },
   categories: {
@@ -42,6 +42,11 @@ const emailAccountSchema = new mongoose.Schema({
   isActive: {
     type: Boolean,
     default: true
+  },
+  // The provider rejected the stored refresh token (revoked or expired): the owner has to reconnect this mailbox.
+  isExpired: {
+    type: Boolean,
+    default: false
   },
   // Microsoft Graph change-notification subscription (Outlook push)
   worxstreamUserId: {

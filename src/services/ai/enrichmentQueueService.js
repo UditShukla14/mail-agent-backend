@@ -2,6 +2,7 @@ import { processEnrichmentBatch } from './enrichmentProcessor.js';
 import Email from '../../models/email.js';
 import emailEnrichmentService from './emailEnrichment.js';
 import User from '../../models/User.js';
+import EmailAccount from '../../models/EmailAccount.js';
 import { debug } from '../../utils/logger.js';
 
 class EnrichmentQueueService {
@@ -19,7 +20,7 @@ class EnrichmentQueueService {
       // Validate emails before adding to queue
       const validEmails = emails.filter(email => {
         if (!email || typeof email !== 'object') {
-          console.error('❌ Invalid email object:', email);
+          console.error('❌ Invalid email object in the queue');
           return false;
         }
         
@@ -84,6 +85,7 @@ class EnrichmentQueueService {
     // Find already enriched emails
     const enrichedEmails = await Email.find({
       id: { $in: emailIds },
+      userId: { $in: [...new Set(emails.map((e) => String(e.userId)))] },
       $or: [
         { 'aiMeta.enrichedAt': { $exists: true }, 'aiMeta.error': { $exists: false } },
         { isProcessed: true }
@@ -212,6 +214,32 @@ class EnrichmentQueueService {
 
     debug('✅ Batch processing completed successfully');
     return true; // Return true to indicate successful processing
+  }
+
+  /**
+   * The queue is in memory, so a restart or deploy drops mail that arrived but was not analysed yet. On start, put Inbox
+   * mail RECEIVED in the last few hours that has never been analysed back in the queue. Older mail is not touched: it is
+   * only analysed when its owner asks, so tokens are never spent on mail nobody opens.
+   * Run it on one instance only (ENRICHMENT_REQUEUE_ON_START=off on the others).
+   */
+  async requeueRecent({ sinceMs = 2 * 60 * 60 * 1000, limit = 200 } = {}) {
+    const candidates = await Email.find({
+      isProcessed: false,
+      'aiMeta.enrichedAt': null,
+      timestamp: { $gte: new Date(Date.now() - sinceMs) },
+    }).sort({ timestamp: -1 }).limit(limit);
+    if (candidates.length === 0) return 0;
+
+    const accounts = await EmailAccount.find({
+      $or: [...new Map(candidates.map((e) => [`${e.userId}:${e.email}`, { userId: e.userId, email: e.email }])).values()],
+      outlookInboxFolderId: { $ne: null },
+      isExpired: { $ne: true },
+    }).select('userId email outlookInboxFolderId').lean();
+    const inbox = new Map(accounts.map((a) => [`${a.userId}:${a.email}`, a.outlookInboxFolderId]));
+
+    const inboxMail = candidates.filter((e) => inbox.get(`${e.userId}:${e.email}`) === e.folder);
+    if (inboxMail.length) await this.addToQueue(inboxMail);
+    return inboxMail.length;
   }
 
   getQueueLength() {

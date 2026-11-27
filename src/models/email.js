@@ -56,8 +56,11 @@ emailSchema.index({ userId: 1, 'aiMeta.category': 1 });
 emailSchema.index({ userId: 1, 'aiMeta.priority': 1 });
 emailSchema.index({ userId: 1, isProcessed: 1 });
 emailSchema.index({ userId: 1, focusFolder: 1 }); // Index for focus folder queries
-// Compound unique index: message ID should be unique per email account
-emailSchema.index({ email: 1, id: 1 }, { unique: true });
+// A message id is unique per user's copy of a mailbox (two users may connect the same address). Existing databases
+// still have the old unique { email, id } index: run `npm run migrate:email-index` once (see scripts/).
+emailSchema.index({ userId: 1, email: 1, id: 1 }, { unique: true });
+// Folder lists: filter by user, mailbox and folder, newest first
+emailSchema.index({ userId: 1, email: 1, folder: 1, timestamp: -1 });
 
 const Email = mongoose.model('Email', emailSchema);
 export default Email;

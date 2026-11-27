@@ -1,12 +1,14 @@
 import express from 'express';
 import { searchEmails, getEmailMessage, getConversation, listFolders, listAttachments, liveSearch, syncStatus } from '../controllers/emailSearchController.js';
 import { authenticateUser } from '../middleware/auth.js';
+import { rateLimit } from '../middleware/rateLimit.js';
 
 const router = express.Router();
 
 // Read-only views of the signed-in user's stored mailbox (used by the worXstream AI agent).
 router.get('/search', authenticateUser, searchEmails);
-router.get('/live-search', authenticateUser, liveSearch);
+// Live search goes to Microsoft on every call: cap it per user.
+router.get('/live-search', authenticateUser, rateLimit({ name: 'live-search', max: 30, windowMs: 60_000 }), liveSearch);
 router.get('/sync-status', authenticateUser, syncStatus);
 router.get('/folders', authenticateUser, listFolders);
 router.get('/conversation/:conversationId', authenticateUser, getConversation);

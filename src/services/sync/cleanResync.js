@@ -59,7 +59,7 @@ export async function runCleanResync({
         if (rows.length) {
           const ops = rows.map((r) => ({
             updateOne: {
-              filter: { id: r.id, email },
+              filter: { id: r.id, userId: user._id, email },
               update: {
                 $set: {
                   id: r.id, userId: user._id, email, folder: r.folder || folder.id,

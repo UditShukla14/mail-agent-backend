@@ -31,7 +31,7 @@ class EmailService {
     try {
       // Validate input parameters
       if (!worxstreamUserId || !email || !folderId) {
-        console.error('❌ Invalid parameters:', { worxstreamUserId, email, folderId });
+        console.error('❌ Invalid parameters for getFolderMessages');
         throw new Error('Missing required parameters');
       }
 
@@ -146,7 +146,7 @@ class EmailService {
               }
               
               const savedMsg = await Email.findOneAndUpdate(
-                { id: msg.id, email: email },
+                { id: msg.id, userId: user._id, email: email },
                 { $set: emailData },
                 { 
                   upsert: true, 
@@ -220,16 +220,16 @@ class EmailService {
   async getMessage(worxstreamUserId, email, messageId) {
     try {
       if (!worxstreamUserId || !email || !messageId) {
-        console.error('❌ Invalid parameters:', { worxstreamUserId, email, messageId });
+        console.error('❌ Invalid parameters for getMessage');
         throw new Error('Missing required parameters');
       }
 
       // Independent lookups run together instead of one after another.
-      const [token, user, dbMessage] = await Promise.all([
+      const [token, user] = await Promise.all([
         getToken(worxstreamUserId, email, 'outlook'),
         User.findOne({ worxstreamUserId }),
-        Email.findOne({ id: messageId, email }),
       ]);
+      const dbMessage = user ? await Email.findOne({ id: messageId, userId: user._id, email }) : null;
       if (!token) {
         console.error(`❌ Token not found for ${email}`);
         throw new Error('Token not found');
@@ -304,50 +304,29 @@ class EmailService {
     });
   }
 
-  // New method to mark message as processed
-  async markMessageAsProcessed(messageId, email) {
-    try {
-      await Email.findOneAndUpdate(
-        { id: messageId, email: email },
-        { $set: { isProcessed: true } }
-      );
-    } catch (error) {
-      console.error('Error marking message as processed:', error);
-      throw error;
-    }
-  }
-
   async deleteMessage(worxstreamUserId, email, messageId) {
     try {
-      // Get the message to check its folder and read status
-      const message = await Email.findOne({ id: messageId, email: email });
+      // Everything below is limited to THIS user's copy of THIS mailbox: folder names like "inbox" are shared by all users.
+      const user = await User.findOne({ worxstreamUserId });
+      if (!user) throw new Error('User not found');
+      const scope = { userId: user._id, email };
+
+      const message = await Email.findOne({ ...scope, id: messageId });
       if (!message) {
         throw new Error('Message not found');
       }
 
-      // Delete the message
-      await Email.deleteOne({ id: messageId, email: email });
+      await Email.deleteOne({ ...scope, id: messageId });
 
       // Update folder counts
       if (message.folder) {
-        const folder = await Email.findOne({ folder: message.folder });
-        if (folder) {
-          const totalCount = await Email.countDocuments({ folder: message.folder });
-          const unreadCount = await Email.countDocuments({ 
-            folder: message.folder,
-            read: false 
-          });
-
-          // Update folder counts in the database
-          await Email.updateMany(
-            { folder: message.folder },
-            { 
-              $set: {
-                folderTotalCount: totalCount,
-                folderUnreadCount: unreadCount
-              }
-            }
-          );
+        const folderScope = { ...scope, folder: message.folder };
+        const [totalCount, unreadCount] = await Promise.all([
+          Email.countDocuments(folderScope),
+          Email.countDocuments({ ...folderScope, read: false }),
+        ]);
+        if (totalCount > 0) {
+          await Email.updateMany(folderScope, { $set: { folderTotalCount: totalCount, folderUnreadCount: unreadCount } });
         }
       }
 

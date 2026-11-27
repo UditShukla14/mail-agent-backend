@@ -2,6 +2,8 @@ import calendarService from '../services/calendarService.js';
 import { logger } from '../utils/logger.js';
 import { getToken } from '../utils/tokenManager.js';
 
+const MAX_MULTI_ACCOUNTS = 10;
+
 /**
  * Helper function to determine event category based on event properties
  */
@@ -67,18 +69,17 @@ export const getCalendarEvents = async (req, res) => {
       });
     }
 
-    logger.info(`📅 Calendar events request for ${email} by user ${user.id}`);
+    logger.info(`📅 Calendar events request by user ${user.id}`);
 
-    // Get the access token for this email account
-    // This would typically come from the email account's stored tokens
-    // For now, we'll need to get this from the account data
-    const accessToken = req.headers['x-access-token'];
-    const provider = req.headers['x-provider'] || 'outlook';
+    // The provider token never comes from the browser: use the one stored for this user's own connected account.
+    const provider = 'outlook';
+    const accessToken = await getToken(user.id, email, provider);
 
     if (!accessToken) {
       return res.status(400).json({
         success: false,
-        error: 'Access token required for calendar access'
+        error: 'No valid access token found for this email account. Please connect your account first.',
+        code: 'NO_ACCOUNT'
       });
     }
 
@@ -127,7 +128,7 @@ export const getCalendarEvents = async (req, res) => {
       color: getEventColor(event)
     }));
 
-    logger.info(`✅ Successfully retrieved ${completeEvents.length} calendar events for ${email}`);
+    logger.info(`✅ Successfully retrieved ${completeEvents.length} calendar events`);
 
     res.json({
       success: true,
@@ -141,7 +142,6 @@ export const getCalendarEvents = async (req, res) => {
     res.status(500).json({
       success: false,
       error: 'Failed to retrieve calendar events',
-      details: error.message
     });
   }
 };
@@ -197,16 +197,19 @@ export const getMultiAccountCalendarEvents = async (req, res) => {
     const allEvents = [];
 
     // Get events for each account
-    for (const account of accounts) {
+    for (const requested of accounts.slice(0, MAX_MULTI_ACCOUNTS)) {
       try {
-        if (!account.email || !account.accessToken || !account.provider) {
-          logger.warn(`⚠️ Skipping account ${account.email} - missing required fields`);
+        // Only the email and provider are read from the request; the token is the user's own stored one.
+        const account = { email: String(requested?.email || ''), provider: 'outlook' };
+        const accessToken = account.email ? await getToken(user.id, account.email, account.provider) : null;
+        if (!accessToken) {
+          logger.warn('⚠️ Skipping an account: no connected account with a valid token');
           continue;
         }
 
         const events = await calendarService.getCalendarEvents(
           account.email,
-          account.accessToken,
+          accessToken,
           account.provider,
           user.id,
           start,
@@ -235,7 +238,7 @@ export const getMultiAccountCalendarEvents = async (req, res) => {
         allEvents.push(...transformedEvents);
 
       } catch (accountError) {
-        logger.error(`❌ Error fetching events for account ${account.email}:`, accountError.message);
+        logger.error(`❌ Error fetching events for an account: ${accountError.message}`);
         // Continue with other accounts even if one fails
       }
     }
@@ -257,7 +260,6 @@ export const getMultiAccountCalendarEvents = async (req, res) => {
     res.status(500).json({
       success: false,
       error: 'Failed to retrieve calendar events',
-      details: error.message
     });
   }
 };
@@ -284,7 +286,7 @@ export const getStoredCalendarEvents = async (req, res) => {
       });
     }
 
-    logger.info(`📅 Stored calendar events request for ${email} by user ${user.id}`);
+    logger.info(`📅 Stored calendar events request by user ${user.id}`);
 
     // Parse dates if provided
     let start = null;
@@ -329,7 +331,7 @@ export const getStoredCalendarEvents = async (req, res) => {
       color: getEventColor(event)
     }));
 
-    logger.info(`✅ Successfully retrieved ${completeEvents.length} stored calendar events for ${email}`);
+    logger.info(`✅ Successfully retrieved ${completeEvents.length} stored calendar events`);
 
     res.json({
       success: true,
@@ -343,7 +345,6 @@ export const getStoredCalendarEvents = async (req, res) => {
     res.status(500).json({
       success: false,
       error: 'Failed to retrieve stored calendar events',
-      details: error.message
     });
   }
 };
@@ -355,7 +356,7 @@ export const getStoredCalendarEvents = async (req, res) => {
 export const syncCalendarEvents = async (req, res) => {
   try {
     const { email, startDate, endDate } = req.query;
-    const provider = req.query.provider === 'gmail' ? 'gmail' : 'outlook';
+    const provider = 'outlook';
     const { user } = req;
 
     if (!email) {
@@ -372,7 +373,7 @@ export const syncCalendarEvents = async (req, res) => {
       });
     }
 
-    logger.info(`📅 Calendar sync request for ${email} by user ${user.id}`);
+    logger.info(`📅 Calendar sync request by user ${user.id}`);
 
     // Parse dates if provided
     let start = null;
@@ -400,7 +401,7 @@ export const syncCalendarEvents = async (req, res) => {
 
     // Get the access token using the same pattern as email service
     try {
-      logger.info(`🔍 Getting access token for user ${user.id}, email ${email}, provider ${provider}`);
+      logger.info(`🔍 Getting access token for user ${user.id}, provider ${provider}`);
       
       const accessToken = await getToken(user.id, email, provider);
       
@@ -412,7 +413,7 @@ export const syncCalendarEvents = async (req, res) => {
         });
       }
 
-      logger.info(`🔑 Found access token for ${email}, fetching calendar events...`);
+      logger.info(`🔑 Found access token, fetching calendar events...`);
 
       // Fetch calendar events using the calendar service
       const events = await calendarService.getCalendarEvents(
@@ -424,7 +425,7 @@ export const syncCalendarEvents = async (req, res) => {
         end
       );
 
-      logger.info(`✅ Successfully synced ${events.length} calendar events for ${email}`);
+      logger.info(`✅ Successfully synced ${events.length} calendar events`);
 
       const data = events.map(event => ({
         ...event,
@@ -451,7 +452,6 @@ export const syncCalendarEvents = async (req, res) => {
       return res.status(500).json({
         success: false,
         error: 'Failed to sync calendar events',
-        details: error.message
       });
     }
 
@@ -461,7 +461,6 @@ export const syncCalendarEvents = async (req, res) => {
     res.status(500).json({
       success: false,
       error: 'Failed to sync calendar events',
-      details: error.message
     });
   }
 };

@@ -3,11 +3,13 @@ import { authenticateUser } from '../middleware/auth.js';
 import tokenRefreshService from '../services/auth/tokenRefreshService.js';
 import { refreshSpecificToken, getUserTokens } from '../utils/tokenManager.js';
 import { debug } from '../utils/logger.js';
+import { authenticateService } from '../middleware/serviceAuth.js';
 
 const router = express.Router();
 
+// Operational routes (they act on every user's tokens): service key only, never a plain user login.
 // Get token refresh service status
-router.get('/status', authenticateUser, (req, res) => {
+router.get('/status', authenticateService, (req, res) => {
   try {
     const status = tokenRefreshService.getStatus();
     res.json({
@@ -24,9 +26,9 @@ router.get('/status', authenticateUser, (req, res) => {
 });
 
 // Manually trigger token refresh for all tokens
-router.post('/refresh-all', authenticateUser, async (req, res) => {
+router.post('/refresh-all', authenticateService, async (req, res) => {
   try {
-    debug('🔄 Manual token refresh triggered by user:', req.user.id);
+    debug('🔄 Manual token refresh triggered by service call for user:', req.serviceUserId);
     await tokenRefreshService.manualRefresh();
     
     res.json({

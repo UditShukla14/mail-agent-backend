@@ -1,6 +1,5 @@
 import Token from '../../models/Token.js';
-import EmailAccount from '../../models/EmailAccount.js';
-import { refreshToken } from '../../utils/tokenManager.js';
+import { refreshStoredToken } from '../../utils/tokenManager.js';
 import notificationService from '../notificationService.js';
 import { debug } from '../../utils/logger.js';
 
@@ -56,6 +55,7 @@ class TokenRefreshService {
       const tenMinutesFromNow = now + 10 * 60 * 1000; // 10 minutes from now
       
       const expiredTokens = await Token.find({
+        provider: 'outlook',
         $expr: {
           $lt: [
             { $add: ['$timestamp', { $multiply: ['$expires_in', 1000] }] },
@@ -76,36 +76,18 @@ class TokenRefreshService {
         try {
           debug(`🔄 Refreshing token for ${token.email} (${token.provider})`);
           
-          const refreshed = await refreshToken(token.refresh_token, token.provider);
-          
-          if (refreshed) {
-            // Update the token in the database
-            token.access_token = refreshed.access_token;
-            token.refresh_token = refreshed.refresh_token;
-            token.expires_in = refreshed.expires_in;
-            token.timestamp = refreshed.timestamp;
-            await token.save();
-            
+          // Saves the new token, shares one refresh with any request refreshing the same account, and marks the
+          // account "reconnect needed" only when the provider says the refresh token is dead (invalid_grant).
+          const refreshed = await refreshStoredToken(token.worxstreamUserId, token.email, token.provider);
+
+          if (refreshed.ok) {
             debug(`✅ Successfully refreshed token for ${token.email}`);
-            
-            // Notify user about successful refresh
             notificationService.notifyTokenRefreshed(token.worxstreamUserId, token.email, token.provider);
+          } else if (refreshed.invalid) {
+            console.warn('⚠️ An account needs to be reconnected: its refresh token was rejected');
+            notificationService.notifyTokenRefreshFailed(token.worxstreamUserId, token.email, token.provider, new Error('Token refresh failed'));
           } else {
-            console.warn(`❌ Failed to refresh token for ${token.email}`);
-            
-            // Mark the token as expired in the EmailAccount
-            try {
-              await EmailAccount.findOneAndUpdate(
-                { email: token.email, provider: token.provider },
-                { isExpired: true }
-              );
-              console.warn(`⚠️ Marked ${token.email} as expired in EmailAccount`);
-              
-              // Notify user about failed refresh
-              notificationService.notifyTokenRefreshFailed(token.worxstreamUserId, token.email, token.provider, new Error('Token refresh failed'));
-            } catch (emailAccountError) {
-              console.error(`❌ Failed to update EmailAccount for ${token.email}:`, emailAccountError);
-            }
+            console.warn('⚠️ Token refresh failed for an account (temporary), will retry at the next check');
           }
         } catch (error) {
           console.error(`❌ Error refreshing token for ${token.email}:`, error);

@@ -5,6 +5,7 @@ import User from '../models/User.js';
 import EmailAccount from '../models/EmailAccount.js';
 import dotenv from 'dotenv';
 import { debug } from './logger.js';
+import { encryptSecret } from './secretBox.js';
 
 dotenv.config();
 
@@ -12,48 +13,43 @@ dotenv.config();
 const tokenCache = new Map();
 const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
 
+const isExpiredAt = ({ timestamp, expires_in }) => Date.now() > timestamp + expires_in * 1000 - 60000;
+
+/** The account needs the owner to reconnect (true) or is fine again (false). Scoped to this user's own account. */
+async function setAccountExpired(worxstreamUserId, email, isExpired) {
+  try {
+    const user = await User.findOne({ worxstreamUserId });
+    if (user) await EmailAccount.updateOne({ userId: user._id, email }, { $set: { isExpired } });
+  } catch (error) {
+    console.error('❌ Failed to update the account connection state:', error.message);
+  }
+}
+
 // 🔁 Get valid access_token or refresh if expired
 export const getToken = async (worxstreamUserId, email, provider) => {
   try {
     // Ensure worxstreamUserId is a number
     const numericUserId = Number(worxstreamUserId);
-    
+
     const cacheKey = `${numericUserId}:${email}:${provider}`;
     const cached = tokenCache.get(cacheKey);
-    
+
     if (cached && Date.now() - cached.timestamp < CACHE_TTL) {
       return cached.token;
     }
 
     const tokenDoc = await Token.findOne({ worxstreamUserId: numericUserId, email, provider });
-    
+
     if (!tokenDoc) {
       return null;
     }
 
     const access_token = tokenDoc.access_token;
-    if (!access_token) {
+    if (!access_token || !tokenDoc.refresh_token) {
       return null;
     }
 
-    const refresh_token = tokenDoc.refresh_token;
-    if (!refresh_token) {
-      return null;
-    }
-
-    const { expires_in, timestamp } = tokenDoc;
-
-    const isExpired = Date.now() > timestamp + expires_in * 1000 - 60000;
-    debug('🔍 Debug: Token expiration check:', {
-      email,
-      isExpired,
-      currentTime: Date.now(),
-      tokenTimestamp: timestamp,
-      expiresIn: expires_in,
-      expirationTime: timestamp + expires_in * 1000 - 60000
-    });
-    
-    if (!isExpired) {
+    if (!isExpiredAt(tokenDoc)) {
       // Cache the valid token
       tokenCache.set(cacheKey, {
         token: access_token,
@@ -62,112 +58,86 @@ export const getToken = async (worxstreamUserId, email, provider) => {
       return access_token;
     }
 
-    const refreshed = await refreshToken(refresh_token, provider);
-    if (refreshed) {
-      tokenDoc.access_token = refreshed.access_token;
-      tokenDoc.refresh_token = refreshed.refresh_token;
-      tokenDoc.expires_in = refreshed.expires_in;
-      tokenDoc.timestamp = refreshed.timestamp;
-      await tokenDoc.save();
-      
-      // Cache the refreshed token
-      tokenCache.set(cacheKey, {
-        token: refreshed.access_token,
-        timestamp: Date.now()
-      });
-      return refreshed.access_token;
-    }
-
-    // If refresh failed, mark the token as expired in EmailAccount
-    try {
-      const EmailAccount = (await import('../models/EmailAccount.js')).default;
-      await EmailAccount.findOneAndUpdate(
-        { email, provider },
-        { isExpired: true }
-      );
-    } catch (emailAccountError) {
-      console.error(`❌ Failed to update EmailAccount for ${email}:`, emailAccountError);
-    }
-
-    return null;
+    const refreshed = await refreshStoredToken(numericUserId, email, provider);
+    return refreshed.ok ? refreshed.token : null;
   } catch (err) {
-    console.error(`❌ Error getting token for ${email}:`, err);
+    console.error(`❌ Error getting token for ${email}:`, err.message);
     return null;
   }
 };
 
-// 💾 Save token (no encryption needed since we're using worXstream auth)
+// 💾 Save token (the Token model encrypts both tokens when TOKEN_ENCRYPTION_KEY is set)
 export const saveToken = async (worxstreamUserId, email, tokenResponse, provider) => {
   try {
     const { access_token, refresh_token, expires_in } = tokenResponse;
 
     if (!access_token || !refresh_token) {
-      console.error(`❌ Missing tokens for ${email}`);
+      console.error('❌ Missing tokens for an account');
       return false;
     }
 
-    const tokenDoc = await Token.findOneAndUpdate(
+    await Token.findOneAndUpdate(
       { worxstreamUserId, email, provider },
       {
-        access_token,
-        refresh_token,
+        access_token: encryptSecret(access_token),
+        refresh_token: encryptSecret(refresh_token),
         expires_in,
         timestamp: Date.now()
       },
       { upsert: true, new: true }
     );
+    tokenCache.delete(`${Number(worxstreamUserId)}:${email}:${provider}`);
 
-    
     // Create or update EmailAccount record
     try {
-      
       // Find the user to get their MongoDB _id
       const user = await User.findOne({ worxstreamUserId });
       if (!user) {
         console.error(`❌ User not found for worxstreamUserId: ${worxstreamUserId}`);
         throw new Error('User not found');
       }
-      
-      // Create or update EmailAccount record
-      const emailAccount = await EmailAccount.findOneAndUpdate(
+
+      // Create or update EmailAccount record; reconnecting clears a "reconnect needed" state
+      await EmailAccount.findOneAndUpdate(
         { userId: user._id, email },
         {
           userId: user._id,
           email,
           provider,
           isActive: true,
+          isExpired: false,
           worxstreamUserId: Number(worxstreamUserId)
         },
         { upsert: true, new: true }
       );
-      
     } catch (emailAccountError) {
-      console.error(`❌ Failed to create EmailAccount record for ${email}:`, emailAccountError);
+      console.error('❌ Failed to create the EmailAccount record:', emailAccountError.message);
       // Don't fail the entire token save process if EmailAccount creation fails
       // The EmailAccount will be created when needed by other features
     }
-    
-    // Add a small delay to ensure the token is properly saved
-    await new Promise(resolve => setTimeout(resolve, 1000));
-    
+
     // Verify the token was saved
     const savedToken = await getToken(worxstreamUserId, email, provider);
     if (!savedToken) {
-      console.error(`❌ Token verification failed after save for ${email}`);
+      console.error('❌ Token verification failed after save');
       throw new Error('Token verification failed after save');
     }
-    
+
     return true;
   } catch (err) {
-    console.error(`❌ Failed to save token for ${email}:`, err);
+    console.error('❌ Failed to save token:', err.message);
     return false;
   }
 };
 
-// 🔁 Refresh token using provider-specific logic
-export const refreshToken = async (refresh_token, provider) => {
+/**
+ * One call to the provider's token endpoint.
+ * @returns {Promise<{ ok: true, data: object } | { ok: false, invalid: boolean }>}
+ *   `invalid` is true only when the provider says the refresh token is revoked or expired (invalid_grant): the owner must
+ *   reconnect. Any other failure (network, 5xx, rate limit) is temporary and says nothing about the account.
+ */
+export const exchangeRefreshToken = async (refresh_token, provider) => {
   try {
-    
     let url, data;
 
     if (provider === 'outlook') {
@@ -179,14 +149,6 @@ export const refreshToken = async (refresh_token, provider) => {
         grant_type: "refresh_token",
         redirect_uri: process.env.REDIRECT_URI
       });
-    } else if (provider === 'gmail') {
-      url = 'https://oauth2.googleapis.com/token';
-      data = new URLSearchParams({
-        client_id: process.env.GMAIL_CLIENT_ID,
-        client_secret: process.env.GMAIL_CLIENT_SECRET,
-        refresh_token,
-        grant_type: "refresh_token"
-      });
     }
 
     const res = await axios.post(url, data, {
@@ -194,60 +156,89 @@ export const refreshToken = async (refresh_token, provider) => {
     });
 
     const { access_token, refresh_token: new_refresh, expires_in } = res.data;
-    
-    debug(`✅ Token refresh successful for ${provider}:`, {
-      hasAccessToken: !!access_token,
-      hasRefreshToken: !!new_refresh,
-      expiresIn: expires_in
-    });
+
+    debug(`✅ Token refresh successful for ${provider}`);
 
     return {
-      access_token,
-      refresh_token: new_refresh || refresh_token,
-      expires_in,
-      timestamp: Date.now()
+      ok: true,
+      data: {
+        access_token,
+        refresh_token: new_refresh || refresh_token,
+        expires_in,
+        timestamp: Date.now()
+      },
     };
   } catch (err) {
-    if (err?.response?.data?.error === 'invalid_grant') {
+    const invalid = err?.response?.data?.error === 'invalid_grant';
+    if (invalid) {
       // Expired from inactivity (90 days) or revoked: only the account's owner can fix it, by reconnecting.
       console.warn(`🔴 Token refresh rejected (${provider}): invalid_grant, the account must be reconnected`);
-      return null;
+    } else {
+      console.error(`🔴 Token refresh failed (${provider}), will retry later: ${err?.response?.status || ''} ${err?.response?.data?.error || err.message}`);
     }
-    console.error(`🔴 Token refresh failed (${provider}):`, err?.response?.data || err.message);
-    console.error(`🔴 Full error details:`, {
-      status: err.response?.status,
-      statusText: err.response?.statusText,
-      data: err.response?.data,
-      message: err.message
-    });
-    
-    // Check if the refresh token itself is invalid
-    if (err.response?.status === 400 || err.response?.status === 401) {
-      const errorData = err.response?.data;
-      if (errorData?.error === 'invalid_grant' || errorData?.error_description?.includes('refresh')) {
-        // The user will need to re-authenticate to get a new refresh token
-      }
-    }
-    
-    return null;
+    return { ok: false, invalid };
   }
 };
+
+// 🔁 Refresh token using provider-specific logic (the new token, or null on any failure)
+export const refreshToken = async (refresh_token, provider) => {
+  const result = await exchangeRefreshToken(refresh_token, provider);
+  return result.ok ? result.data : null;
+};
+
+const inflight = new Map(); // `${userId}:${email}:${provider}` -> promise of the refresh running right now
+
+/**
+ * Refresh the stored token of one account and save the result. Concurrent calls for the same account share ONE refresh:
+ * providers rotate refresh tokens, so two refreshes at once would make the second use an already-replaced token and fail.
+ * Marks the account "reconnect needed" only on invalid_grant, and clears the mark after a successful refresh.
+ * @returns {Promise<{ ok: boolean, token?: string, invalid?: boolean }>}
+ */
+export function refreshStoredToken(worxstreamUserId, email, provider) {
+  const userId = Number(worxstreamUserId);
+  const key = `${userId}:${email}:${provider}`;
+  let running = inflight.get(key);
+  if (!running) {
+    running = runRefresh(userId, email, provider, key).finally(() => inflight.delete(key));
+    inflight.set(key, running);
+  }
+  return running;
+}
+
+async function runRefresh(userId, email, provider, key) {
+  const tokenDoc = await Token.findOne({ worxstreamUserId: userId, email, provider });
+  if (!tokenDoc) return { ok: false };
+
+  const result = await exchangeRefreshToken(tokenDoc.refresh_token, provider);
+  if (!result.ok) {
+    tokenCache.delete(key);
+    if (result.invalid) await setAccountExpired(userId, email, true);
+    return { ok: false, invalid: result.invalid };
+  }
+
+  const { data } = result;
+  tokenDoc.access_token = data.access_token;
+  tokenDoc.refresh_token = data.refresh_token;
+  tokenDoc.expires_in = data.expires_in;
+  tokenDoc.timestamp = data.timestamp;
+  await tokenDoc.save();
+  tokenCache.set(key, { token: data.access_token, timestamp: Date.now() });
+  await setAccountExpired(userId, email, false);
+  return { ok: true, token: data.access_token, data };
+}
 
 // 🗑️ Delete token for a user
 export const deleteToken = async (worxstreamUserId, email, provider) => {
   try {
     // Ensure worxstreamUserId is a number
     const numericUserId = Number(worxstreamUserId);
-    
+
     const result = await Token.deleteOne({ worxstreamUserId: numericUserId, email, provider });
-    
-    if (result.deletedCount > 0) {
-      return true;
-    } else {
-      return false;
-    }
+    tokenCache.delete(`${numericUserId}:${email}:${provider}`);
+
+    return result.deletedCount > 0;
   } catch (err) {
-    console.error(`❌ Error deleting token for ${email}:`, err);
+    console.error('❌ Error deleting token:', err.message);
     return false;
   }
 };
@@ -257,57 +248,26 @@ export const getUserTokens = async (worxstreamUserId) => {
   try {
     // Ensure worxstreamUserId is a number
     const numericUserId = Number(worxstreamUserId);
-    const tokens = await Token.find({ worxstreamUserId: numericUserId });
-    
-    const refreshedTokens = [];
-    
+    const tokens = await Token.find({ worxstreamUserId: numericUserId, provider: 'outlook' });
+
+    const summaries = [];
     for (const token of tokens) {
-      const isExpired = Date.now() > token.timestamp + token.expires_in * 1000 - 60000;
-      
+      let { expires_in, timestamp } = token;
+      let isExpired = isExpiredAt(token);
+
       if (isExpired) {
-        // Try to refresh the token
-        const refreshed = await refreshToken(token.refresh_token, token.provider);
-        
-        if (refreshed) {
-          // Update the token in the database
-          token.access_token = refreshed.access_token;
-          token.refresh_token = refreshed.refresh_token;
-          token.expires_in = refreshed.expires_in;
-          token.timestamp = refreshed.timestamp;
-          await token.save();
-          
-          
-          refreshedTokens.push({
-            email: token.email,
-            provider: token.provider,
-            expires_in: refreshed.expires_in,
-            timestamp: refreshed.timestamp,
-            isExpired: false // Token is now fresh
-          });
-        } else {
-          refreshedTokens.push({
-            email: token.email,
-            provider: token.provider,
-            expires_in: token.expires_in,
-            timestamp: token.timestamp,
-            isExpired: true
-          });
+        const refreshed = await refreshStoredToken(numericUserId, token.email, token.provider);
+        if (refreshed.ok) {
+          ({ expires_in, timestamp } = refreshed.data);
+          isExpired = false;
         }
-      } else {
-        // Token is still valid
-        refreshedTokens.push({
-          email: token.email,
-          provider: token.provider,
-          expires_in: token.expires_in,
-          timestamp: token.timestamp,
-          isExpired: false
-        });
       }
+      summaries.push({ email: token.email, provider: token.provider, expires_in, timestamp, isExpired });
     }
-    
-    return refreshedTokens;
+
+    return summaries;
   } catch (err) {
-    console.error(`❌ Error getting tokens for worxstreamUserId ${worxstreamUserId}:`, err);
+    console.error(`❌ Error getting tokens for worxstreamUserId ${worxstreamUserId}:`, err.message);
     return [];
   }
 };
@@ -320,32 +280,9 @@ export const clearTokenCache = () => {
 // 🔄 Manually refresh a specific token
 export const refreshSpecificToken = async (worxstreamUserId, email, provider) => {
   try {
-    
-    const numericUserId = Number(worxstreamUserId);
-    const tokenDoc = await Token.findOne({ worxstreamUserId: numericUserId, email, provider });
-    
-    if (!tokenDoc) {
-      return false;
-    }
-    
-    const refreshed = await refreshToken(tokenDoc.refresh_token, provider);
-    if (refreshed) {
-      tokenDoc.access_token = refreshed.access_token;
-      tokenDoc.refresh_token = refreshed.refresh_token;
-      tokenDoc.expires_in = refreshed.expires_in;
-      tokenDoc.timestamp = refreshed.timestamp;
-      await tokenDoc.save();
-      
-      // Clear cache for this token
-      const cacheKey = `${numericUserId}:${email}:${provider}`;
-      tokenCache.delete(cacheKey);
-      
-      return true;
-    } else {
-      return false;
-    }
+    return (await refreshStoredToken(worxstreamUserId, email, provider)).ok;
   } catch (err) {
-    console.error(`❌ Error refreshing token for ${email}:`, err);
+    console.error('❌ Error refreshing token:', err.message);
     return false;
   }
 };

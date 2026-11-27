@@ -19,7 +19,7 @@ export async function saveOutlookMessages(user, email, folderId, messages) {
     .filter((m) => m && m.id)
     .map((m) => ({
       updateOne: {
-        filter: { id: m.id, email },
+        filter: { id: m.id, userId: user._id, email },
         update: {
           $set: {
             id: m.id,

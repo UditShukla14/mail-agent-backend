@@ -140,7 +140,7 @@ export const initMailSocket = (socket, io) => {
       if (!token) {
         // Check if user has any connected accounts
         const userTokens = await getUserTokens(userId);
-        console.warn(`⚠️ No usable Outlook token for user ${userId} / ${email} (connected accounts: ${userTokens.map((t) => t.email).join(', ') || 'none'})`);
+        console.warn(`⚠️ No usable Outlook token for user ${userId} (connected accounts: ${userTokens.length})`);
         if (userTokens.length === 0) {
           socket.emit('mail:error', 'No email accounts connected. Please connect your email account first.');
           return;
@@ -221,7 +221,7 @@ export const initMailSocket = (socket, io) => {
       if (!token) {
         // Check if user has any connected accounts
         const userTokens = await getUserTokens(userId);
-        console.warn(`⚠️ No usable Outlook token for user ${userId} / ${email} (connected accounts: ${userTokens.map((t) => t.email).join(', ') || 'none'})`);
+        console.warn(`⚠️ No usable Outlook token for user ${userId} (connected accounts: ${userTokens.length})`);
         if (userTokens.length === 0) {
           socket.emit('mail:error', 'No email accounts connected. Please connect your email account first.');
           return;
@@ -343,8 +343,8 @@ export const initMailSocket = (socket, io) => {
         socket.emit('mail:error', 'Message not found');
       }
     } catch (error) {
-      console.error('Failed to get message:', error);
-      socket.emit('mail:error', error.message);
+      console.error('Failed to get message:', error.message);
+      socket.emit('mail:error', outlookFailureMessage(error, 'Failed to get message'));
     }
   });
 
@@ -364,7 +364,7 @@ export const initMailSocket = (socket, io) => {
       );
       socket.emit('mail:conversation', { conversationId, messages });
     } catch (error) {
-      console.error('❌ Error in mail:getConversation:', error?.response?.data || error.message);
+      console.error('❌ Error in mail:getConversation:', error?.response?.status || error.message);
       socket.emit('mail:conversation', { conversationId, messages: [], failed: true });
     }
   });
@@ -436,8 +436,8 @@ export const initMailSocket = (socket, io) => {
 
       socket.emit('mail:attachments', { messageId, attachments });
     } catch (error) {
-      console.error('Failed to get attachments:', error);
-      socket.emit('mail:error', error.message);
+      console.error('Failed to get attachments:', error.message);
+      socket.emit('mail:error', outlookFailureMessage(error, 'Failed to get attachments'));
     }
   });
 
@@ -456,7 +456,7 @@ export const initMailSocket = (socket, io) => {
       
       const token = await getToken(worxstreamUserId, email, 'outlook');
       if (!token) {
-        console.error('❌ Token not found for:', email);
+        console.error('❌ Token not found for a mailbox of user', worxstreamUserId);
         return socket.emit('mail:error', 'Token not found');
       }
 
@@ -472,11 +472,11 @@ export const initMailSocket = (socket, io) => {
         socket.emit('mail:replied', { messageId, success: true });
       } else {
         console.error(`❌ Failed to send reply for message ${messageId}:`, result.error);
-        socket.emit('mail:error', `Failed to send reply: ${result.error}`);
+        socket.emit('mail:error', 'Failed to send reply');
       }
     } catch (error) {
       console.error('❌ Error in mail:reply:', error);
-      socket.emit('mail:error', 'Failed to send reply: ' + error.message);
+      socket.emit('mail:error', 'Failed to send reply');
     }
   });
 
@@ -486,7 +486,7 @@ export const initMailSocket = (socket, io) => {
       
       const token = await getToken(worxstreamUserId, email, 'outlook');
       if (!token) {
-        console.error('❌ Token not found for:', email);
+        console.error('❌ Token not found for a mailbox of user', worxstreamUserId);
         return socket.emit('mail:error', 'Token not found');
       }
 
@@ -502,11 +502,11 @@ export const initMailSocket = (socket, io) => {
         socket.emit('mail:repliedAll', { messageId, success: true });
       } else {
         console.error(`❌ Failed to send reply all for message ${messageId}:`, result.error);
-        socket.emit('mail:error', `Failed to send reply all: ${result.error}`);
+        socket.emit('mail:error', 'Failed to send reply all');
       }
     } catch (error) {
       console.error('❌ Error in mail:replyAll:', error);
-      socket.emit('mail:error', 'Failed to send reply all: ' + error.message);
+      socket.emit('mail:error', 'Failed to send reply all');
     }
   });
 
@@ -539,10 +539,25 @@ export const initMailSocket = (socket, io) => {
   // 🔄 Retry enrichment
   onAuthed('mail:retryEnrichment', async ({ worxstreamUserId, email, messageId }) => {
     try {
-      const emailDoc = await Email.findOne({ id: messageId, email: email });
+      const user = await User.findOne({ worxstreamUserId });
+      if (!user) {
+        console.error('❌ User not found:', worxstreamUserId);
+        socket.emit('mail:error', 'User not found');
+        return;
+      }
+
+      // Only this user's own copy of the message, and only for a mailbox they have connected.
+      const emailDoc = await Email.findOne({ id: messageId, email: email, userId: user._id });
       if (!emailDoc) {
         console.error('❌ Email not found:', messageId);
         socket.emit('mail:error', 'Email not found');
+        return;
+      }
+
+      const token = await getToken(worxstreamUserId, email, 'outlook');
+      if (!token) {
+        console.error('❌ Token not found for a mailbox of user', worxstreamUserId);
+        socket.emit('mail:error', 'Token not found');
         return;
       }
 
@@ -553,22 +568,6 @@ export const initMailSocket = (socket, io) => {
         'aiMeta.enrichedAt': null,
         isProcessed: false
       });
-
-      // Get user to get worxstreamUserId
-      const user = await User.findOne({ worxstreamUserId });
-      if (!user) {
-        console.error('❌ User not found:', worxstreamUserId);
-        socket.emit('mail:error', 'User not found');
-        return;
-      }
-
-      // Get fresh message content
-      const token = await getToken(worxstreamUserId, email, 'outlook');
-      if (!token) {
-        console.error('❌ Token not found for:', email);
-        socket.emit('mail:error', 'Token not found');
-        return;
-      }
 
       const message = await getMessageById(token, messageId);
       if (!message) {
@@ -595,7 +594,7 @@ export const initMailSocket = (socket, io) => {
       await emailEnrichmentService.enrichEmail(updatedEmail, true); // Pass true to force reprocessing
     } catch (error) {
       console.error('❌ Failed to retry enrichment:', error);
-      socket.emit('mail:error', 'Failed to retry enrichment: ' + error.message);
+      socket.emit('mail:error', 'Failed to retry enrichment');
     }
   });
 
@@ -605,7 +604,7 @@ export const initMailSocket = (socket, io) => {
       
       const token = await getToken(worxstreamUserId, email, 'outlook');
       if (!token) {
-        console.error('❌ Token not found for:', email);
+        console.error('❌ Token not found for a mailbox of user', worxstreamUserId);
         return socket.emit('mail:error', 'Token not found');
       }
 
@@ -622,7 +621,7 @@ export const initMailSocket = (socket, io) => {
       socket.emit('mail:deleted', { messageId });
     } catch (error) {
       console.error('❌ Error deleting message:', error);
-      socket.emit('mail:error', 'Failed to delete message: ' + error.message);
+      socket.emit('mail:error', 'Failed to delete message');
     }
   });
 
@@ -637,8 +636,12 @@ export const initMailSocket = (socket, io) => {
         return socket.emit('mail:error', 'User not found');
       }
 
-      // Find the email document
-      const emailDoc = await Email.findOne({ id: messageId, email: email });
+      if (typeof category !== 'string' || !category.trim() || category.length > 100) {
+        return socket.emit('mail:error', 'Invalid category');
+      }
+
+      // Find the email document (this user's own copy only)
+      const emailDoc = await Email.findOne({ id: messageId, email: email, userId: user._id });
       if (!emailDoc) {
         console.error('❌ Email not found:', messageId);
         return socket.emit('mail:error', 'Email not found');
@@ -674,7 +677,7 @@ export const initMailSocket = (socket, io) => {
 
     } catch (error) {
       console.error('❌ Error updating category:', error);
-      socket.emit('mail:error', 'Failed to update category: ' + error.message);
+      socket.emit('mail:error', 'Failed to update category');
     }
   });
 

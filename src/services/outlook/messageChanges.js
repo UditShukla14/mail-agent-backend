@@ -23,7 +23,7 @@ import { cleanPreview } from '../../utils/previewText.js';
  */
 export async function applyMessageChange({ account, changeType, messageId, deps }) {
   const email = account.email;
-  const filter = { id: messageId, email };
+  const filter = { id: messageId, userId: account.userId, email };
 
   if (changeType === 'created') {
     const full = await deps.getFull(messageId);

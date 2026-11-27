@@ -20,7 +20,6 @@ const toDateOnly = (value) => String(value || '').slice(0, 10);
 class CalendarService {
   constructor() {
     this.outlookApiUrl = 'https://graph.microsoft.com/v1.0';
-    this.gmailApiUrl = 'https://www.googleapis.com/calendar/v3';
   }
 
   /**
@@ -34,8 +33,6 @@ class CalendarService {
       
       if (provider === 'outlook') {
         events = await this.getOutlookEvents(email, accessToken, startDate, endDate, worxstreamUserId);
-      } else if (provider === 'gmail') {
-        events = await this.getGmailEvents(email, accessToken, startDate, endDate, worxstreamUserId);
       } else {
         throw new Error(`Unsupported provider: ${provider}`);
       }
@@ -138,53 +135,6 @@ class CalendarService {
   }
 
   /**
-   * Get calendar events from Gmail/Google Calendar API
-   */
-  async getGmailEvents(email, accessToken, startDate, endDate) {
-    try {
-      const now = new Date();
-      const start = startDate || new Date(now.getTime() - 30 * DAY_MS);
-      const end = endDate || new Date(now.getTime() + 90 * DAY_MS);
-      const headers = { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' };
-
-      const list = await retryTransient(() => axios.get(`${this.gmailApiUrl}/users/me/calendarList`, { headers }));
-      const calendars = (list.data.items || []).filter(cal => cal.selected !== false);
-      if (!calendars.length) throw new Error('No calendars found');
-
-      const events = [];
-      const seen = new Set();
-      for (const cal of calendars) {
-        const isHoliday = /#holiday@group\.v\.calendar\.google\.com$/.test(cal.id) || /holiday/i.test(cal.summary || '');
-        let pageToken;
-        let pages = 0;
-        try {
-          do {
-            const res = await retryTransient(() => axios.get(`${this.gmailApiUrl}/calendars/${encodeURIComponent(cal.id)}/events`, {
-              headers,
-              params: { timeMin: start.toISOString(), timeMax: end.toISOString(), orderBy: 'startTime', singleEvents: true, maxResults: 250, pageToken }
-            }));
-            for (const ev of res.data.items || []) {
-              const key = `${cal.id}:${ev.id}`;
-              if (ev.status === 'cancelled' || seen.has(key)) continue;
-              seen.add(key);
-              events.push(this.transformGmailEvent(ev, email, { calendarName: cal.summary, isHoliday }));
-            }
-            pageToken = res.data.nextPageToken;
-            pages += 1;
-          } while (pageToken && pages < MAX_PAGES);
-        } catch (err) {
-          if (err.response?.status === 401) throw err;
-          logger.warn(`⚠️ Skipping Google calendar "${cal.summary}" for ${email}: ${err.message}`);
-        }
-      }
-      return events;
-    } catch (error) {
-      logger.error(`❌ Error fetching Gmail events:`, error.message);
-      throw new Error(`Failed to fetch Gmail calendar events: ${error.message}`);
-    }
-  }
-
-  /**
    * Transform Outlook event to our format - preserve all raw data
    */
   transformOutlookEvent(outlookEvent, email, { calendarName = '', isHoliday = false } = {}) {
@@ -230,38 +180,6 @@ class CalendarService {
         ...outlookEvent,
         body: outlookEvent.body
       }
-    };
-  }
-
-  /**
-   * Transform Gmail event to our format
-   */
-  transformGmailEvent(gmailEvent, email, { calendarName = '', isHoliday = false } = {}) {
-    return {
-      eventId: `${gmailEvent.id}`,
-      title: gmailEvent.summary || 'No Title',
-      description: gmailEvent.description || '',
-      startTime: gmailEvent.start.dateTime || gmailEvent.start.date,
-      endTime: gmailEvent.end.dateTime || gmailEvent.end.date,
-      startTimeZone: gmailEvent.start.timeZone,
-      endTimeZone: gmailEvent.end.timeZone,
-      isAllDay: !gmailEvent.start.dateTime,
-      location: gmailEvent.location || '',
-      attendees: (gmailEvent.attendees || []).map(attendee => ({
-        email: attendee.email,
-        name: attendee.displayName || attendee.email,
-        responseStatus: attendee.responseStatus || 'needsAction'
-      })),
-      organizer: gmailEvent.organizer ? {
-        email: gmailEvent.organizer.email,
-        name: gmailEvent.organizer.displayName || gmailEvent.organizer.email
-      } : null,
-      recurrence: gmailEvent.recurrence ? JSON.stringify(gmailEvent.recurrence) : null,
-      status: gmailEvent.status || 'confirmed',
-      visibility: gmailEvent.visibility || 'default',
-      source: 'gmail',
-      calendarName,
-      isHoliday
     };
   }
 

@@ -5,11 +5,6 @@ import { debug } from '../utils/logger.js';
 // Get categories for a specific email account
 export const getEmailCategories = async (req, res) => {
   try {
-    debug('🔍 getEmailCategories called with:', {
-      query: req.query,
-      user: req.user
-    });
-
     const { email: queryEmail } = req.query;
     const worxstreamUserId = req.user.id;
 
@@ -77,12 +72,6 @@ export const getEmailCategories = async (req, res) => {
 // Update categories for a specific email account
 export const updateEmailCategories = async (req, res) => {
   try {
-    debug('🔧 Backend: updateEmailCategories called with:', {
-      body: req.body,
-      user: req.user,
-      headers: req.headers
-    });
-
     const { email: queryEmail, categories } = req.body;
     const worxstreamUserId = req.user.id;
 

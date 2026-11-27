@@ -5,7 +5,7 @@ import Email from '../models/email.js';
 import User from '../models/User.js';
 import EmailAccount from '../models/EmailAccount.js';
 import { authenticateUser } from '../middleware/auth.js';
-import { getUserTokens, deleteToken, refreshSpecificToken } from '../utils/tokenManager.js';
+import { getToken, getUserTokens, deleteToken, refreshSpecificToken } from '../utils/tokenManager.js';
 import { deleteMailSubscriptionForAccount } from '../services/outlook/outlookSubscriptionService.js';
 import { debug } from '../utils/logger.js';
 
@@ -44,7 +44,6 @@ router.get('/token/:email', authenticateUser, async (req, res) => {
     res.status(500).json({
       success: false,
       error: 'Failed to get token',
-      details: error.message
     });
   }
 });
@@ -82,7 +81,7 @@ router.get('/accounts', authenticateUser, async (req, res) => {
     }
     
     // Get email accounts from EmailAccount model (like original mail-agent)
-    const emailAccounts = await EmailAccount.find({ userId: user._id });
+    const emailAccounts = await EmailAccount.find({ userId: user._id, provider: 'outlook' });
     
     // Also get tokens to check if accounts are still connected
     const tokens = await getUserTokens(worxstreamUserId);
@@ -135,7 +134,6 @@ router.get('/accounts', authenticateUser, async (req, res) => {
     res.status(500).json({ 
       success: false,
       error: 'Failed to fetch accounts',
-      details: error.message 
     });
   }
 });
@@ -173,7 +171,6 @@ router.post('/refresh-token', authenticateUser, async (req, res) => {
     res.status(500).json({
       success: false,
       error: 'Failed to refresh token',
-      details: error.message
     });
   }
 });
@@ -258,7 +255,6 @@ router.delete('/unlink', authenticateUser, async (req, res) => {
     res.status(500).json({ 
       success: false,
       error: 'Failed to unlink account',
-      details: error.message 
     });
   }
 });

@@ -80,7 +80,7 @@ export async function runAccountSync({
         if (res.rows.length) {
           const ops = res.rows.map((r) => ({
             updateOne: {
-              filter: { id: r.id, email },
+              filter: { id: r.id, userId: user._id, email },
               update: {
                 $set: {
                   id: r.id, userId: user._id, email, folder: r.folder || folder.id,
@@ -131,7 +131,7 @@ export async function runAccountSync({
   // re-recorded in its new folder above) stays.
   for (let i = 0; i < removals.length; i += REMOVAL_CHUNK) {
     const chunk = removals.slice(i, i + REMOVAL_CHUNK);
-    const res = await Email.deleteMany({ email, $or: chunk.map((r) => ({ id: r.id, folder: r.folder })) });
+    const res = await Email.deleteMany({ userId: user._id, email, $or: chunk.map((r) => ({ id: r.id, folder: r.folder })) });
     summary.removed += res.deletedCount ?? 0;
   }
 

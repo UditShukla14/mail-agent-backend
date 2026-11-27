@@ -1,8 +1,13 @@
 import { llm } from '../../agents/core/llmClient.js';
+import { ravenBilling } from '../billing/ravenBilling.js';
 
-/** One text completion through the model family (falls back to the next model if one is retired or overloaded). */
-async function complete({ system, user, maxTokens = 1000 }) {
-  const { message } = await llm.call({ max_tokens: maxTokens, system, messages: [{ role: 'user', content: user }] });
+/**
+ * One text completion through the model family (falls back to the next model if one is retired or overloaded).
+ * `meter` ({ companyId, userId }) reports the call to the hub so it is priced and debited like Raven's calls.
+ */
+async function complete({ system, user, maxTokens = 1000, meter }) {
+  const { message, model } = await llm.call({ max_tokens: maxTokens, system, messages: [{ role: 'user', content: user }] });
+  if (meter) ravenBilling.reportUsage({ ...meter, model, responseModel: message.model || '', messageId: message.id, usage: message.usage });
   const text = (message.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('').trim();
   return { text, usage: message.usage };
 }
@@ -36,7 +41,7 @@ export class AIReplyService {
 
       const userPrompt = `Original Email:\nFrom: ${originalEmail.from}\nSubject: ${originalEmail.subject}\nContent: ${originalEmail.content || originalEmail.body || ''}\nTimestamp: ${originalEmail.timestamp}\n\nRecipient Name: ${recipientName}\nSender Name: ${senderName}\n\nPlease generate a ${userTone} reply for this email, using the names above.`;
 
-      const response = await complete({ system: systemPrompt, user: userPrompt });
+      const response = await complete({ system: systemPrompt, user: userPrompt, meter: context.meter });
 
       return {
         success: true,
@@ -48,7 +53,7 @@ export class AIReplyService {
       console.error('Error generating AI reply:', error);
       return {
         success: false,
-        error: error.message || 'Failed to generate reply'
+        error: 'Failed to generate reply'
       };
     }
   }
@@ -81,7 +86,7 @@ export class AIReplyService {
 
       const userPrompt = `Please compose a ${userTone} email with the following details:\n\nSubject: ${subject || 'No subject provided'}\nRecipient: ${recipient || 'No recipient specified'}\nPurpose: ${purpose || 'General communication'}\n\nRecipient Name: ${recipientName}\nSender Name: ${senderName}\n\nGenerate both a subject line (if not provided) and email body. IMPORTANT: Use the actual names provided above in the email. If recipient name is available, use it in the greeting. If sender name is available, use it in the signature. DO NOT use placeholders like [Recipient] or [Sender].`;
 
-      const response = await complete({ system: systemPrompt, user: userPrompt });
+      const response = await complete({ system: systemPrompt, user: userPrompt, meter: context.meter });
 
       const content = response.text;
       
@@ -109,7 +114,7 @@ export class AIReplyService {
       console.error('Error generating compose email:', error);
       return {
         success: false,
-        error: error.message || 'Failed to generate email'
+        error: 'Failed to generate email'
       };
     }
   }
@@ -141,7 +146,7 @@ Additional context: ${additionalContext}`;
 
       const userPrompt = `Please improve the following email content:\n\n${currentContent}\n\nImprovement type: ${improvementType}\nDesired tone: ${userTone}\nRecipient Name: ${recipientName}\nSender Name: ${senderName}\n\nReturn only the improved email content, using the names above.`;
 
-      const response = await complete({ system: systemPrompt, user: userPrompt });
+      const response = await complete({ system: systemPrompt, user: userPrompt, meter: context.meter });
 
       return {
         success: true,
@@ -153,7 +158,7 @@ Additional context: ${additionalContext}`;
       console.error('Error improving email:', error);
       return {
         success: false,
-        error: error.message || 'Failed to improve email'
+        error: 'Failed to improve email'
       };
     }
   }

@@ -3,6 +3,7 @@ import EmailAccount from '../models/EmailAccount.js';
 import Email from '../models/email.js';
 import User from '../models/User.js';
 import { debug } from '../utils/logger.js';
+import { escapeRegex } from '../utils/regex.js';
 
 // Generate a unique folder name for focus items
 const generateFocusFolderName = (type, value) => {
@@ -19,13 +20,6 @@ const generateFocusFolderName = (type, value) => {
 // Add a new focus item (subject or email)
 export const addFocusItem = async (req, res) => {
   try {
-    debug('🔍 addFocusItem called with:', {
-      body: req.body,
-      user: req.user,
-      extractedValue: req.body.value,
-      valueType: typeof req.body.value
-    });
-
     const { email: queryEmail, type, value } = req.body;
     const worxstreamUserId = req.user.id;
 
@@ -45,10 +39,15 @@ export const addFocusItem = async (req, res) => {
     }
 
     if (!['subject', 'email'].includes(type)) {
-      return res.status(400).json({ 
+      return res.status(400).json({
         success: false,
-        error: 'Type must be either "subject" or "email"' 
+        error: 'Type must be either "subject" or "email"'
       });
+    }
+
+    // Text only, bounded: it is matched against mail below.
+    if (typeof value !== 'string' || typeof queryEmail !== 'string' || value.length > 200) {
+      return res.status(400).json({ success: false, error: 'Value must be text of at most 200 characters' });
     }
 
     // Get user
@@ -109,17 +108,18 @@ export const addFocusItem = async (req, res) => {
 
     // Update existing emails to assign them to this focus folder
     let query = { userId: user._id, email: queryEmail };
-    
+    const literal = escapeRegex(value); // the user's text is matched literally, never as a pattern
+
     if (type === 'subject') {
       // For subject focus, match emails with similar subjects
-      query.subject = { $regex: value, $options: 'i' };
+      query.subject = { $regex: literal, $options: 'i' };
     } else if (type === 'email') {
       // For email focus, match emails from/to/cc/bcc that email address
       query.$or = [
-        { from: { $regex: value, $options: 'i' } },
-        { to: { $regex: value, $options: 'i' } },
-        { cc: { $regex: value, $options: 'i' } },
-        { bcc: { $regex: value, $options: 'i' } }
+        { from: { $regex: literal, $options: 'i' } },
+        { to: { $regex: literal, $options: 'i' } },
+        { cc: { $regex: literal, $options: 'i' } },
+        { bcc: { $regex: literal, $options: 'i' } }
       ];
     }
 
@@ -151,14 +151,6 @@ export const addFocusItem = async (req, res) => {
 // Remove a focus item
 export const removeFocusItem = async (req, res) => {
   try {
-    debug('🗑️ removeFocusItem called with:', {
-      params: req.params,
-      body: req.body,
-      user: req.user,
-      folderNameFromParams: req.params.folderName,
-      emailFromBody: req.body.email
-    });
-
     const { folderName } = req.params;
     const { email: queryEmail } = req.body;
     const worxstreamUserId = req.user.id;
@@ -241,11 +233,6 @@ export const removeFocusItem = async (req, res) => {
 // Get all focus items for an email account
 export const getFocusItems = async (req, res) => {
   try {
-    debug('🔍 getFocusItems called with:', {
-      query: req.query,
-      user: req.user
-    });
-
     const { email: queryEmail } = req.query;
     const worxstreamUserId = req.user.id;
 
@@ -326,12 +313,6 @@ export const getFocusItems = async (req, res) => {
 // Get emails for a specific focus folder
 export const getFocusFolderEmails = async (req, res) => {
   try {
-    debug('📧 getFocusFolderEmails called with:', {
-      params: req.params,
-      query: req.query,
-      user: req.user
-    });
-
     const { folderName } = req.params;
     const { email: queryEmail, page = 1, limit = 20, category, priority, sentiment } = req.query;
     const worxstreamUserId = req.user.id;
