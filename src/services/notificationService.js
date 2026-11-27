@@ -31,7 +31,7 @@ class NotificationService {
         }
       });
 
-      debug(`📢 Token expiration notification sent to user ${worxstreamUserId} for ${email}`);
+      debug(`📢 Token expiration notification sent to user ${worxstreamUserId}`);
     } catch (error) {
       console.error('❌ Error sending token expiration notification:', error);
     }
@@ -57,7 +57,7 @@ class NotificationService {
         }
       });
 
-      debug(`📢 Token refresh notification sent to user ${worxstreamUserId} for ${email}`);
+      debug(`📢 Token refresh notification sent to user ${worxstreamUserId}`);
     } catch (error) {
       console.error('❌ Error sending token refresh notification:', error);
     }
@@ -84,7 +84,7 @@ class NotificationService {
         }
       });
 
-      debug(`📢 Token refresh failure notification sent to user ${worxstreamUserId} for ${email}`);
+      debug(`📢 Token refresh failure notification sent to user ${worxstreamUserId}`);
     } catch (error) {
       console.error('❌ Error sending token refresh failure notification:', error);
     }
@@ -149,7 +149,7 @@ class NotificationService {
         }
       });
 
-      console.log(`📢 mail:new emitted to ${emitted} socket(s) for user ${worxstreamUserId} (${email})`);
+      debug(`📢 mail:new emitted to ${emitted} socket(s) for user ${worxstreamUserId}`);
     } catch (error) {
       console.error('❌ Error sending new mail notification:', error);
     }

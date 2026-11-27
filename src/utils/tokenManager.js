@@ -87,6 +87,7 @@ export const saveToken = async (worxstreamUserId, email, tokenResponse, provider
       { upsert: true, new: true }
     );
     tokenCache.delete(`${Number(worxstreamUserId)}:${email}:${provider}`);
+    deadUntil.delete(`${Number(worxstreamUserId)}:${email}:${provider}`); // reconnected: refreshing may work again
 
     // Create or update EmailAccount record
     try {
@@ -187,6 +188,10 @@ export const refreshToken = async (refresh_token, provider) => {
 };
 
 const inflight = new Map(); // `${userId}:${email}:${provider}` -> promise of the refresh running right now
+// A refresh token the provider rejected (invalid_grant) will not work again until the owner reconnects: do not ask the
+// provider again on every request and every 5-minute cycle. saveToken (a reconnect) clears this.
+const DEAD_FOR_MS = 15 * 60 * 1000;
+const deadUntil = new Map(); // key -> time until which refreshing is skipped
 
 /**
  * Refresh the stored token of one account and save the result. Concurrent calls for the same account share ONE refresh:
@@ -197,6 +202,7 @@ const inflight = new Map(); // `${userId}:${email}:${provider}` -> promise of th
 export function refreshStoredToken(worxstreamUserId, email, provider) {
   const userId = Number(worxstreamUserId);
   const key = `${userId}:${email}:${provider}`;
+  if ((deadUntil.get(key) || 0) > Date.now()) return Promise.resolve({ ok: false, invalid: true });
   let running = inflight.get(key);
   if (!running) {
     running = runRefresh(userId, email, provider, key).finally(() => inflight.delete(key));
@@ -212,7 +218,10 @@ async function runRefresh(userId, email, provider, key) {
   const result = await exchangeRefreshToken(tokenDoc.refresh_token, provider);
   if (!result.ok) {
     tokenCache.delete(key);
-    if (result.invalid) await setAccountExpired(userId, email, true);
+    if (result.invalid) {
+      deadUntil.set(key, Date.now() + DEAD_FOR_MS);
+      await setAccountExpired(userId, email, true);
+    }
     return { ok: false, invalid: result.invalid };
   }
 
@@ -223,6 +232,7 @@ async function runRefresh(userId, email, provider, key) {
   tokenDoc.timestamp = data.timestamp;
   await tokenDoc.save();
   tokenCache.set(key, { token: data.access_token, timestamp: Date.now() });
+  deadUntil.delete(key);
   await setAccountExpired(userId, email, false);
   return { ok: true, token: data.access_token, data };
 }
@@ -275,6 +285,7 @@ export const getUserTokens = async (worxstreamUserId) => {
 // Clear token cache (useful for testing or when tokens are updated)
 export const clearTokenCache = () => {
   tokenCache.clear();
+  deadUntil.clear();
 };
 
 // 🔄 Manually refresh a specific token

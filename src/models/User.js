@@ -46,8 +46,6 @@ const userSchema = new mongoose.Schema({
   timestamps: true
 });
 
-// Index for efficient queries
-userSchema.index({ worxstreamUserId: 1 });
-userSchema.index({ email: 1 });
+// worxstreamUserId and email are indexed by their `unique: true` above.
 
 export default mongoose.model('User', userSchema);

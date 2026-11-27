@@ -6,6 +6,8 @@ import { ravenBilling } from '../billing/ravenBilling.js';
 import { companyOf } from '../companies.js';
 import { debug } from '../../utils/logger.js';
 
+const lastRefusalLog = new Map(); // companyId -> time of the last 'analysis refused' warning
+
 /**
  * Stores the Raven agent's result on the message and tells the owner's open page about it.
  * (The AI itself lives in src/agents/raven; this class only does the mail-side bookkeeping.)
@@ -40,6 +42,13 @@ class EmailEnrichmentService {
       const user = await User.findById(email.userId);
       const companyId = companyOf(user);
       const access = await ravenBilling.checkAccess(companyId);
+      if (!access.allowed) {
+        const t = Date.now();
+        if (t - (lastRefusalLog.get(companyId) || 0) > 60_000) {
+          lastRefusalLog.set(companyId, t);
+          console.warn(`⚠️ Raven analysis refused for company "${companyId || 'unknown'}": ${access.reason}`);
+        }
+      }
       if (!access.allowed) throw new AgentError(access.message || 'Raven is not available for this company.', 'NOT_ENTITLED', access);
 
       await this.notify(email.userId, { messageId: email.id, status: 'analyzing', message: 'Analyzing email content...' });
