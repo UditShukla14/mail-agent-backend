@@ -13,6 +13,7 @@
  */
 
 import Email from '../../models/email.js';
+import { buildSearchTerms } from '../../utils/searchTerms.js';
 
 const MAX_IDS_FOR_CLEANUP = 50000; // the id list goes into one query
 const PAGE_PAUSE_MS = 150; // be polite to Graph
@@ -85,6 +86,7 @@ export async function runAccountSync({
                 $set: {
                   id: r.id, userId: user._id, email, folder: r.folder || folder.id,
                   from: r.from, to: r.to, cc: r.cc, bcc: r.bcc, subject: r.subject, preview: r.preview,
+                  searchTerms: buildSearchTerms(r),
                   timestamp: r.timestamp ? new Date(r.timestamp) : new Date(),
                   read: r.read, important: r.important, flagged: r.flagged,
                   conversationId: r.conversationId, hasAttachments: r.hasAttachments,

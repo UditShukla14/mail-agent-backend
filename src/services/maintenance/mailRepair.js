@@ -5,6 +5,7 @@ import User from '../../models/User.js';
 import { getToken } from '../../utils/tokenManager.js';
 import { installGraphDefaults } from '../outlook/graphDefaults.js';
 import { wellKnownFolderIds } from '../outlook/outlookService.js';
+import { buildSearchTerms } from '../../utils/searchTerms.js';
 
 /**
  * One-off repairs for rows written by old code paths. Every function does nothing but COUNT unless `apply` is true, and
@@ -115,4 +116,22 @@ export async function backfillThreadIds({ apply = false, pauseMs = 250, log = ()
     }
   }
   return out;
+}
+
+/**
+ * Search terms for mail saved before search existed: reads only subject, people and preview (never the bodies) and writes
+ * `searchTerms` in batches. Without terms a mail cannot be found by search.
+ */
+export async function backfillSearchTerms({ apply = false, batch = 500 } = {}) {
+  const missing = { searchTerms: { $exists: false } };
+  const rows = await Email.countDocuments(missing);
+  if (!apply || rows === 0) return { rows, updated: 0 };
+  let updated = 0;
+  for (;;) {
+    const docs = await Email.find(missing).select('_id subject from to cc preview').limit(batch).lean();
+    if (docs.length === 0) break;
+    const ops = docs.map((d) => ({ updateOne: { filter: { _id: d._id }, update: { $set: { searchTerms: buildSearchTerms(d) } } } }));
+    updated += (await Email.bulkWrite(ops, { ordered: false })).modifiedCount ?? 0;
+  }
+  return { rows, updated };
 }

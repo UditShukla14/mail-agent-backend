@@ -21,7 +21,7 @@ async function dropIndexes(model, pick) {
   }
 }
 
-await dropIndexes(Email, (i) => (i.unique && !('userId' in i.key)) || ['userId_1_conversationId_1', 'userId_1_isProcessed_1'].includes(i.name));
+await dropIndexes(Email, (i) => (i.unique && !('userId' in i.key)) || ['userId_1_conversationId_1', 'userId_1_isProcessed_1', 'mail_text'].includes(i.name));
 
 await dropIndexes(SyncState, (i) => i.unique && !('userId' in i.key));
 const oldStates = await SyncState.collection.deleteMany({ userId: { $exists: false } });

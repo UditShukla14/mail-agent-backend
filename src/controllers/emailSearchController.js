@@ -3,10 +3,12 @@ import User from '../models/User.js';
 import EmailAccount from '../models/EmailAccount.js';
 import { getToken } from '../utils/tokenManager.js';
 import { cleanPreview } from '../utils/previewText.js';
-import { getMessageById, listAllFolders, listAttachmentMeta, getConversationLive, getMessageUniqueText, buildKql, searchMessagesLive, wellKnownFolderIds } from '../services/outlook/outlookService.js';
+import { getMessageById, listConversationWithBodies, listAllFolders, listAttachmentMeta, getConversationLive, getMessageUniqueText, buildKql, searchMessagesLive, wellKnownFolderIds } from '../services/outlook/outlookService.js';
 import SyncJob from '../models/SyncJob.js';
 import SyncState from '../models/SyncState.js';
 import { htmlToPlainText } from '../utils/plainText.js';
+import { queryTokens } from '../utils/searchTerms.js';
+import { saveOutlookMessages } from '../services/sync/folderSync.js';
 
 const MAX_LIMIT = 25;
 const DEFAULT_LIMIT = 10;
@@ -16,7 +18,7 @@ const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$
 const truthy = (value) => value === true || value === 'true' || value === '1';
 
 /** Reads from the stored mailbox only (no provider call): the list is what the mail page already synced. */
-export function buildSearchQuery({ userId, accountEmails, params, text = false }) {
+export function buildSearchQuery({ userId, accountEmails, params }) {
   const query = { userId, email: { $in: accountEmails } };
 
   if (params.email && accountEmails.includes(params.email)) query.email = params.email;
@@ -42,14 +44,10 @@ export function buildSearchQuery({ userId, accountEmails, params, text = false }
   if (params.from) and.push({ from: { $regex: escapeRegex(params.from), $options: 'i' } });
   if (params.to) and.push({ $or: [{ to: { $regex: escapeRegex(params.to), $options: 'i' } }, { cc: { $regex: escapeRegex(params.to), $options: 'i' } }] });
   if (params.subject) and.push({ subject: { $regex: escapeRegex(params.subject), $options: 'i' } });
-  if (params.q) {
-    if (text) {
-      // Word search through the text index (fast, reads no bodies). Whole words only: "invoice" finds "Invoice 4471", "inv" does not.
-      query.$text = { $search: String(params.q).slice(0, 200) };
-    } else {
-      const rx = { $regex: escapeRegex(params.q), $options: 'i' };
-      and.push({ $or: [{ subject: rx }, { from: rx }, { to: rx }, { preview: rx }, { 'aiMeta.summary': rx }] });
-    }
+  // Free text: every word typed must START a word of the mail's subject, people or preview ("prasa" finds "Prasad Goswami").
+  // Anchored prefix matches on the lowercase searchTerms use its index and never read the message bodies.
+  for (const token of queryTokens(String(params.q ?? '').slice(0, 200))) {
+    and.push({ searchTerms: { $regex: `^${escapeRegex(token)}` } });
   }
   if (and.length) query.$and = and;
   return query;
@@ -124,22 +122,11 @@ export const searchEmails = async (req, res) => {
     }
     const limit = clampLimit(req.query.limit);
     const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
-    const run = (text) => {
-      const query = buildSearchQuery({ userId: scope.user._id, accountEmails: scope.accountEmails, params: req.query, text });
-      return Promise.all([
-        Email.find(query).sort({ timestamp: -1 }).skip((page - 1) * limit).limit(limit).lean(),
-        Email.countDocuments(query),
-      ]);
-    };
-    let found;
-    try {
-      found = await run(Boolean(req.query.q));
-    } catch (error) {
-      // The text index is built by `npm run migrate:indexes`; until it exists, search the slower way instead of failing.
-      if (req.query.q && (error.code === 27 || /text index/i.test(error.message))) found = await run(false);
-      else throw error;
-    }
-    const [docs, total] = found;
+    const query = buildSearchQuery({ userId: scope.user._id, accountEmails: scope.accountEmails, params: req.query });
+    const [docs, total] = await Promise.all([
+      Email.find(query).sort({ timestamp: -1 }).skip((page - 1) * limit).limit(limit).lean(),
+      Email.countDocuments(query),
+    ]);
     res.json({ success: true, data: { emails: docs.map(summarize), total, page, limit, hasMore: page * limit < total } });
   } catch (error) {
     console.error('Error searching emails:', error.message);
@@ -369,6 +356,39 @@ export const liveSearch = async (req, res) => {
   } catch (error) {
     console.error('Error in live search:', error?.response?.status || error.message);
     res.status(500).json({ success: false, error: 'Failed to search the mailbox' });
+  }
+};
+
+/**
+ * Bring ONE message (and the rest of its conversation) from Outlook into the saved copy, for mail that search found in
+ * Outlook but that was never synced. Nothing is analysed here: the message is analysed when it is opened, and an
+ * existing analysis is never touched (the save does not write the AI fields).
+ */
+export const importMessage = async (req, res) => {
+  try {
+    const { email, messageId } = req.body || {};
+    if (typeof email !== 'string' || typeof messageId !== 'string' || !messageId || messageId.length > 500) {
+      return res.status(400).json({ success: false, error: 'email and messageId are required' });
+    }
+    const scope = await loadScope(req);
+    const mailbox = email.trim().toLowerCase();
+    if (!scope || !scope.accountEmails.includes(mailbox)) return res.status(404).json({ success: false, error: 'Mailbox not found' });
+    const token = await getToken(scope.user.worxstreamUserId, mailbox, 'outlook');
+    if (!token) return res.status(409).json({ success: false, error: 'This mailbox needs to be reconnected', code: 'CONNECTION_EXPIRED' });
+
+    const first = await getMessageById(token, messageId, { attachments: 'none' });
+    if (!first || !first.folder) return res.status(404).json({ success: false, error: 'Message not found in Outlook' });
+    const thread = first.conversationId ? await listConversationWithBodies(token, first.conversationId).catch(() => []) : [];
+    const preview = cleanPreview(String(first.content || '').replace(/<[^>]+>/g, ' ')).slice(0, 200);
+    const rows = [{ ...first, preview }, ...thread.filter((m) => m.id !== first.id)];
+
+    const saved = await saveOutlookMessages(scope.user, mailbox, first.folder, rows);
+    const doc = await Email.findOne({ userId: scope.user._id, email: mailbox, id: first.id }).select('-content').lean();
+    if (!doc) return res.status(502).json({ success: false, error: 'The message could not be saved' });
+    res.json({ success: true, data: { message: summarize(doc), saved, threadCount: rows.length } });
+  } catch (error) {
+    console.error('Error importing a message:', error?.response?.status || error.message);
+    res.status(500).json({ success: false, error: 'Failed to open the message from Outlook' });
   }
 };
 

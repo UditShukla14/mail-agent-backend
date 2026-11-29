@@ -3,6 +3,7 @@ import { getMessageById } from './outlook/outlookService.js';
 import Email from '../models/email.js';
 import User from '../models/User.js';
 import focusAssignmentService from './ai/focusAssignmentService.js';
+import { buildSearchTerms } from '../utils/searchTerms.js';
 import mongoose from 'mongoose';
 
 // ---- recently opened messages (in memory, per process) ----
@@ -111,6 +112,7 @@ class EmailService {
       userId,
       email,
       focusFolder,
+      searchTerms: buildSearchTerms({ ...fields, preview: fields.preview ?? String(fields.content || '').replace(/<[^>]+>/g, ' ') }),
       isProcessed: false,
     });
   }

@@ -4,6 +4,7 @@
  */
 
 import Email from '../../models/email.js';
+import { buildSearchTerms } from '../../utils/searchTerms.js';
 import EmailAccount from '../../models/EmailAccount.js';
 import { wellKnownFolderIds } from '../outlook/outlookService.js';
 
@@ -58,6 +59,7 @@ export async function saveOutlookMessages(user, email, folderId, messages) {
             cc: m.cc || '',
             bcc: m.bcc || '',
             subject: m.subject || '(No Subject)',
+            searchTerms: buildSearchTerms(m),
             content: m.content || '',
             preview: m.preview || '',
             timestamp: m.timestamp ? new Date(m.timestamp) : new Date(),
@@ -99,7 +101,7 @@ export async function getFolderThreads({ user, email, folderId, page = 1, pageSi
   const heads = await Email.aggregate(
     [
       { $match: match },
-      { $project: { content: 0 } }, // the body is loaded when a message is opened
+      { $project: { content: 0, searchTerms: 0 } }, // the body is loaded when a message is opened
       { $sort: { timestamp: -1 } },
       { $group: { _id: THREAD_KEY, head: { $first: '$$ROOT' }, inFolder: { $sum: 1 }, unreadInFolder: { $sum: { $cond: ['$read', 0, 1] } } } },
       { $sort: { 'head.timestamp': -1 } },

@@ -25,7 +25,7 @@ describe('buildSearchQuery', () => {
     assert.equal(q['aiMeta.priority'], 'urgent');
     assert.equal(q.read, false);
     assert.equal(q.$and[0].from.$regex, 'a\\.b\\(c');
-    assert.equal(q.$and[1].$or[0].subject.$regex, 'x\\+y');
+    assert.equal(q.$and[1].searchTerms.$regex, '^x\\+y');
   });
 
   it('ignores invalid dates', () => {
@@ -58,10 +58,9 @@ describe('search filters for conversations', () => {
     assert.equal(q.$and[1].subject.$regex, 'Order 4471');
   });
 
-  it('free text also looks at the recipients and the preview', () => {
-    const q = buildSearchQuery({ ...base, params: { q: 'rxo' } });
-    const keys = q.$and[0].$or.map((c) => Object.keys(c)[0]);
-    assert.deepEqual(keys, ['subject', 'from', 'to', 'preview', 'aiMeta.summary']);
+  it('free text means: every word typed starts a word of the subject, people or preview', () => {
+    const q = buildSearchQuery({ ...base, params: { q: 'Prasa gosw' } });
+    assert.deepEqual(q.$and.map((c) => c.searchTerms.$regex), ['^prasa', '^gosw']);
   });
 });
 
@@ -75,28 +74,5 @@ describe('latestMessageText', () => {
   it('leaves a message without history alone, and one that starts with a header whole', () => {
     assert.equal(latestMessageText('Just a note'), 'Just a note');
     assert.match(latestMessageText('From: a\nSent: b\nbody'), /From: a/);
-  });
-});
-
-describe('word search through the text index', () => {
-  const base = { userId: 'u1', accountEmails: ['a@x.com'] };
-
-  it('uses $text (no regex over bodies) and caps the search text', () => {
-    const q = buildSearchQuery({ ...base, params: { q: 'invoice 4471' }, text: true });
-    assert.deepEqual(q.$text, { $search: 'invoice 4471' });
-    assert.equal(q.$and, undefined);
-    assert.equal(buildSearchQuery({ ...base, params: { q: 'x'.repeat(500) }, text: true }).$text.$search.length, 200);
-  });
-
-  it('still names the user and the allowed mailboxes, which the text index needs and the rules require', () => {
-    const q = buildSearchQuery({ ...base, params: { q: 'invoice', email: 'victim@else.com' }, text: true });
-    assert.equal(q.userId, 'u1');
-    assert.deepEqual(q.email, { $in: ['a@x.com'] });
-  });
-
-  it('without text mode the old regex search is unchanged', () => {
-    const q = buildSearchQuery({ ...base, params: { q: 'x+y' } });
-    assert.equal(q.$text, undefined);
-    assert.ok(q.$and[0].$or.some((c) => c.subject));
   });
 });

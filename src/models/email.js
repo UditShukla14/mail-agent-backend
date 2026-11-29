@@ -42,6 +42,9 @@ const emailSchema = new mongoose.Schema({
     error: { type: String }
   },
   
+  // Words people search by (see utils/searchTerms.js). Not returned by default: it is only for the search index.
+  searchTerms: { type: [String], default: undefined, select: false },
+
   // Processing status
   isProcessed: { type: Boolean, default: false }
 }, {
@@ -55,12 +58,9 @@ emailSchema.index({ userId: 1, email: 1, conversationId: 1, timestamp: -1 });
 emailSchema.index({ userId: 1, timestamp: -1 });
 emailSchema.index({ userId: 1, 'aiMeta.category': 1 });
 emailSchema.index({ userId: 1, 'aiMeta.priority': 1 });
-// Word search over a user's mail (subject, people, preview, summary): the index holds the words, so a search never has to
-// read the (large) message bodies. Queries must name the user (userId equality), which every search does.
-emailSchema.index(
-  { userId: 1, subject: 'text', from: 'text', to: 'text', cc: 'text', preview: 'text', 'aiMeta.summary': 'text' },
-  { name: 'mail_text', default_language: 'none' },
-);
+// Search by the start of a word (subject, people, preview): an anchored prefix match on searchTerms walks this index and
+// never reads the (large) message bodies.
+emailSchema.index({ userId: 1, searchTerms: 1 });
 // Finding recent mail that was never analysed (restart re-queue): no user in that query, so no userId in the index
 emailSchema.index({ isProcessed: 1, timestamp: -1 });
 emailSchema.index({ userId: 1, focusFolder: 1 }); // Index for focus folder queries

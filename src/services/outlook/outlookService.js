@@ -568,6 +568,19 @@ const META_SELECT = 'id,subject,from,toRecipients,ccRecipients,bccRecipients,bod
 const iso = (d) => new Date(d).toISOString();
 
 /**
+ * One conversation's messages WITH their bodies (at most 25), shaped like the rows we store. Brings one thread that was
+ * never synced into the saved copy (see importMessage).
+ */
+export async function listConversationWithBodies(accessToken, conversationId) {
+  const id = String(conversationId || '').replace(/'/g, "''");
+  const res = await retryTransient(() => axios.get('https://graph.microsoft.com/v1.0/me/messages', {
+    headers: { Authorization: `Bearer ${accessToken}`, Prefer: 'outlook.body-content-type="html"' },
+    params: { $filter: `conversationId eq '${id}'`, $select: `${META_SELECT},body`, $top: 25 },
+  }));
+  return (res.data.value || []).map((m) => mapGraphMessage(m, m.parentFolderId));
+}
+
+/**
  * A page (100) of one folder's messages received between `since` and `until` (either may be omitted), newest first.
  * Uses the standard $filter on receivedDateTime. `withBody` adds the message body (needed for AI analysis).
  */
