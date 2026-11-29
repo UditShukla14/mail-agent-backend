@@ -8,8 +8,7 @@ const calendarEventSchema = new mongoose.Schema({
   },
   eventId: {
     type: String,
-    required: true,
-    unique: true
+    required: true
   },
   title: {
     type: String,
@@ -97,6 +96,8 @@ const calendarEventSchema = new mongoose.Schema({
 // Compound index for efficient queries
 calendarEventSchema.index({ emailAccount: 1, startTime: 1, endTime: 1 });
 calendarEventSchema.index({ worxstreamUserId: 1, startTime: 1 });
+// An event id is unique per user's copy of a mailbox (two users may connect the same address)
+calendarEventSchema.index({ worxstreamUserId: 1, emailAccount: 1, eventId: 1 }, { unique: true });
 
 const CalendarEvent = mongoose.model('CalendarEvent', calendarEventSchema);
 

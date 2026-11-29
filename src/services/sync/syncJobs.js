@@ -15,6 +15,14 @@ import SyncState from '../../models/SyncState.js';
 import EmailAccount from '../../models/EmailAccount.js';
 import notificationService from '../notificationService.js';
 
+/** Delta-sync state of ONE user's copy of a mailbox (never shared with another user who connected the same address). */
+export const stateStore = (userId, email) => ({
+  clearAll: () => SyncState.deleteMany({ userId, email }).then(() => {}),
+  load: (folderId) => SyncState.findOne({ userId, email, folderId }).lean(),
+  save: (folderId, deltaLink, since) => SyncState.updateOne({ userId, email, folderId }, { $set: { deltaLink, since } }, { upsert: true }).then(() => {}),
+  clear: (folderId) => SyncState.deleteOne({ userId, email, folderId }).then(() => {}),
+});
+
 const running = new Map(); // `${userId}:${email}` -> true while this process is working on it
 const keyOf = (userId, email) => `${userId}:${String(email).toLowerCase()}`;
 const EVENT = 'mail:syncAllStatus';
@@ -113,7 +121,7 @@ export async function startAccountSync(worxstreamUserId, email, { kind = 'sync',
           until: parsed.until,
           listFolders: () => graph((t) => listAllFolders(t)),
           listRange: (folderId, opts) => graph((t) => listFolderMessagesRange(t, folderId, { ...opts, withBody: true })),
-          clearAllState: () => SyncState.deleteMany({ email: mail }).then(() => {}),
+          clearAllState: stateStore(user._id, mail).clearAll,
           onProgress,
         });
         await EmailAccount.updateOne({ userId: user._id, email: mail }, { $set: { syncFrom: parsed.since, syncTo: parsed.until, lastSyncAt: new Date() } });
@@ -126,9 +134,9 @@ export async function startAccountSync(worxstreamUserId, email, { kind = 'sync',
           since,
           listFolders: () => graph((t) => listAllFolders(t)),
           listDelta: (folderId, link, opts) => graph((t) => deltaFolderMessages(t, folderId, link, opts)),
-          loadState: (folderId) => SyncState.findOne({ email: mail, folderId }).lean(),
-          saveState: (folderId, deltaLink, sinceUsed) => SyncState.updateOne({ email: mail, folderId }, { $set: { deltaLink, since: sinceUsed } }, { upsert: true }).then(() => {}),
-          clearState: (folderId) => SyncState.deleteOne({ email: mail, folderId }).then(() => {}),
+          loadState: stateStore(user._id, mail).load,
+          saveState: stateStore(user._id, mail).save,
+          clearState: stateStore(user._id, mail).clear,
           onProgress,
         });
         await EmailAccount.updateOne({ userId: user._id, email: mail }, { $set: { lastSyncAt: new Date() } });

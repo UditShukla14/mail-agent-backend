@@ -53,7 +53,7 @@ export async function findDeadMailboxes() {
   return found.sort((a, b) => a.reason.localeCompare(b.reason) || a.email.localeCompare(b.email));
 }
 
-/** Delete one mailbox of one user: stored mail, calendar events, sync records, the account record and (expired) the dead token. */
+/** Delete one mailbox of one user: stored mail, calendar events, sync records (job and delta state), the account record and (expired) the dead token. */
 export async function removeMailbox(item) {
   const { userId, email, worxstreamUserId } = item;
   const out = {};
@@ -64,8 +64,6 @@ export async function removeMailbox(item) {
     await Token.deleteMany({ worxstreamUserId, email, provider: 'outlook' }); // dead for 'expired'; nothing to delete for 'unlinked'
   }
   out.accounts = (await EmailAccount.deleteMany({ userId, email })).deletedCount ?? 0;
-  // Delta-sync state is kept per address, not per user: remove it only when nobody else still has this address connected.
-  const others = await EmailAccount.countDocuments({ email });
-  if (others === 0) await SyncState.deleteMany({ email });
+  await SyncState.deleteMany({ userId, email }); // delta-sync state is per user's copy of the mailbox
   return out;
 }

@@ -367,7 +367,7 @@ export const syncStatus = async (req, res) => {
           { $group: { _id: null, count: { $sum: 1 }, oldest: { $min: '$timestamp' }, newest: { $max: '$timestamp' }, analysed: { $sum: { $cond: ['$isProcessed', 1, 0] } } } },
         ]),
         SyncJob.findOne({ worxstreamUserId: scope.user.worxstreamUserId, email: a.email }).lean(),
-        SyncState.countDocuments({ email: a.email }),
+        SyncState.countDocuments({ userId: scope.user._id, email: a.email }),
       ]);
       const s = stats[0] || { count: 0, oldest: null, newest: null, analysed: 0 };
       return {

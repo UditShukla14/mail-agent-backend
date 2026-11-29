@@ -25,7 +25,6 @@ import User from '../models/User.js';
 import Email from '../models/email.js';
 import emailEnrichmentService from '../services/ai/emailEnrichment.js';
 import { processEnrichmentBatch } from '../services/ai/enrichmentProcessor.js';
-import axios from 'axios';
 import emailService from '../services/emailService.js';
 import { saveOutlookMessages, getFolderThreads, resolveFolderId } from '../services/sync/folderSync.js';
 import { startAccountSync, getSyncStatus } from '../services/sync/syncJobs.js';
@@ -686,27 +685,3 @@ export const initMailSocket = (socket, io) => {
   socket.on('disconnect', () => {
   });
 };
-
-// 🔁 Email fetch in date range
-async function fetchEmailsInRange(token, startDate, endDate) {
-  const startISO = new Date(startDate).toISOString();
-  const endISO = new Date(endDate).toISOString();
-  const url = `https://graph.microsoft.com/v1.0/me/messages?$filter=receivedDateTime ge ${startISO} and receivedDateTime le ${endISO}&$orderby=receivedDateTime desc&$top=50`;
-
-  const res = await axios.get(url, {
-    headers: { Authorization: `Bearer ${token}` }
-  });
-
-  return res.data.value.map(msg => ({
-    id: msg.id,
-    from: `${msg.from?.emailAddress?.name || ''} <${msg.from?.emailAddress?.address || ''}>`,
-    subject: msg.subject || '(No Subject)',
-    preview: msg.bodyPreview,
-    content: msg.body?.content || '',
-    timestamp: msg.receivedDateTime,
-    read: msg.isRead,
-    folder: 'Inbox',
-    important: msg.importance === 'high',
-    flagged: msg.flag?.flagStatus === 'flagged'
-  }));
-}

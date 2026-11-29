@@ -52,23 +52,16 @@ describe('removeMailbox', () => {
     return calls;
   };
 
-  it('deletes only this user’s data, and the delta state only when nobody else has the address', async () => {
+  it('deletes only this user’s data, including this user’s own delta state', async () => {
     const calls = stubDeletes();
-    EmailAccount.countDocuments = async () => 1; // another user still has the address
     await removeMailbox({ userId: 'u1', email: 'shared@x.com', worxstreamUserId: 1 });
     assert.deepEqual(calls.find(([n]) => n === 'mails')[1], { userId: 'u1', email: 'shared@x.com' });
     assert.deepEqual(calls.find(([n]) => n === 'token')[1], { worxstreamUserId: 1, email: 'shared@x.com', provider: 'outlook' });
-    assert.equal(calls.some(([n]) => n === 'syncState'), false);
-
-    calls.length = 0;
-    EmailAccount.countDocuments = async () => 0;
-    await removeMailbox({ userId: 'u1', email: 'solo@x.com', worxstreamUserId: 1 });
-    assert.deepEqual(calls.find(([n]) => n === 'syncState')[1], { email: 'solo@x.com' });
+    assert.deepEqual(calls.find(([n]) => n === 'syncState')[1], { userId: 'u1', email: 'shared@x.com' });
   });
 
   it('a deleted user’s mailbox only loses mail and the account record', async () => {
     const calls = stubDeletes();
-    EmailAccount.countDocuments = async () => 0;
     await removeMailbox({ userId: 'u9', email: 'ghost@x.com', worxstreamUserId: null });
     assert.deepEqual(calls.map(([n]) => n).sort(), ['account', 'mails', 'syncState']);
   });

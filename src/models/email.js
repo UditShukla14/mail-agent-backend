@@ -4,7 +4,7 @@ import mongoose from 'mongoose';
 const emailSchema = new mongoose.Schema({
   id: { type: String, required: true },
   userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
-  email: { type: String, required: true },
+  email: { type: String, required: true, lowercase: true, trim: true }, // the mailbox address, always lowercase like EmailAccount
   from: { type: String, required: true },
   to: { type: String, default: '' },
   cc: { type: String, default: '' },
@@ -36,7 +36,7 @@ const emailSchema = new mongoose.Schema({
       type: String,
       enum: ['positive', 'negative', 'neutral']
     },
-    actionItems: [String],
+    actionItems: { type: [String], default: undefined }, // no empty array on mail that was never analysed
     enrichedAt: { type: Date },
     version: { type: String },
     error: { type: String }
@@ -50,11 +50,13 @@ const emailSchema = new mongoose.Schema({
 
 // Indexes
 emailSchema.index({ userId: 1, folder: 1 });
-emailSchema.index({ userId: 1, conversationId: 1 });
+// One conversation of one mailbox, newest first (the thread view filters by user + mailbox and sorts by time)
+emailSchema.index({ userId: 1, email: 1, conversationId: 1, timestamp: -1 });
 emailSchema.index({ userId: 1, timestamp: -1 });
 emailSchema.index({ userId: 1, 'aiMeta.category': 1 });
 emailSchema.index({ userId: 1, 'aiMeta.priority': 1 });
-emailSchema.index({ userId: 1, isProcessed: 1 });
+// Finding recent mail that was never analysed (restart re-queue): no user in that query, so no userId in the index
+emailSchema.index({ isProcessed: 1, timestamp: -1 });
 emailSchema.index({ userId: 1, focusFolder: 1 }); // Index for focus folder queries
 // A message id is unique per user's copy of a mailbox (two users may connect the same address). Existing databases
 // still have the old unique { email, id } index: run `npm run migrate:email-index` once (see scripts/).
