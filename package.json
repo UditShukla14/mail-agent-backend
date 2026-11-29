@@ -12,7 +12,8 @@
     "migrate:email-index": "node scripts/migrate-email-index.js",
     "migrate:encrypt-tokens": "node scripts/encrypt-existing-tokens.js",
     "cleanup:gmail": "node scripts/remove-gmail-data.js",
-    "repair:mail": "node scripts/repair-mail-data.js"
+    "repair:mail": "node scripts/repair-mail-data.js",
+    "cleanup:mailboxes": "node scripts/cleanup-dead-mailboxes.js"
   },
   "dependencies": {
     "axios": "^1.9.0",
