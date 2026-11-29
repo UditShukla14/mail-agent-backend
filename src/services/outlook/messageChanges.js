@@ -29,7 +29,8 @@ export async function applyMessageChange({ account, changeType, messageId, deps 
     const full = await deps.getFull(messageId);
     if (!full) return { action: 'ignored' };
     const existed = Boolean(await Email.exists(filter));
-    const folder = full.folder || account.outlookInboxFolderId || 'inbox';
+    const folder = full.folder || account.outlookInboxFolderId; // never an alias such as 'inbox'
+    if (!folder) return { action: 'ignored' }; // the next sync brings it in under its real folder
     const saved = await Email.findOneAndUpdate(
       filter,
       {

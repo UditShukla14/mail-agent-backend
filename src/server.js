@@ -89,6 +89,7 @@ const PORT = process.env.PORT || 8000;
 
 httpServer.listen(PORT, () => {
   console.log(`Mail Agent Backend running on port ${PORT}`);
+  if (isDevFallbackAllowed()) console.warn('⚠️ DEV AUTH FALLBACK IS ON: anyone is let in as a development user when worXstream is unreachable. Never use this on a server.');
   console.log(`Integrated with worXstream backend: ${process.env.WORXSTREAM_API_URL || process.env.API_BACKEND_URL || 'https://api.worxstream.ai'}`);
 
   // Mail that arrived but was not analysed before the last restart (the queue is in memory)

@@ -4,6 +4,34 @@
  */
 
 import Email from '../../models/email.js';
+import EmailAccount from '../../models/EmailAccount.js';
+import { wellKnownFolderIds } from '../outlook/outlookService.js';
+
+/** Outlook's names for the standard folders. They are NOT folder ids: a message must be stored under its real folder id. */
+const FOLDER_ALIASES = new Set(['inbox', 'sentitems', 'drafts', 'deleteditems', 'archive', 'junkemail', 'outbox']);
+export const isFolderAlias = (value) => FOLDER_ALIASES.has(String(value || '').trim().toLowerCase());
+
+/** The folder id to store a message under: the one Outlook reported, else the requested one if it is a real id, else none. */
+const storedFolder = (reported, requested) => (reported && !isFolderAlias(reported) ? reported : requested && !isFolderAlias(requested) ? requested : null);
+
+/**
+ * Turn a name such as "Inbox" into the mailbox's real folder id, so reads and writes use the same value.
+ * A real id passes through unchanged. Falls back to the name when the id cannot be found.
+ */
+export async function resolveFolderId(user, email, folderId, accessToken) {
+  if (!isFolderAlias(folderId)) return folderId;
+  const name = String(folderId).trim().toLowerCase();
+  if (name === 'inbox') {
+    const account = await EmailAccount.findOne({ userId: user._id, email }).select('outlookInboxFolderId').lean();
+    if (account?.outlookInboxFolderId) return account.outlookInboxFolderId;
+  }
+  try {
+    const ids = await wellKnownFolderIds(accessToken);
+    return ids[name] || folderId;
+  } catch {
+    return folderId;
+  }
+}
 
 /** Messages without a conversation id (not synced yet) stand alone, keyed by their own id. */
 const THREAD_KEY = {
@@ -16,7 +44,7 @@ const THREAD_KEY = {
  */
 export async function saveOutlookMessages(user, email, folderId, messages) {
   const ops = (messages || [])
-    .filter((m) => m && m.id)
+    .filter((m) => m && m.id && storedFolder(m.folder, folderId))
     .map((m) => ({
       updateOne: {
         filter: { id: m.id, userId: user._id, email },
@@ -34,7 +62,7 @@ export async function saveOutlookMessages(user, email, folderId, messages) {
             preview: m.preview || '',
             timestamp: m.timestamp ? new Date(m.timestamp) : new Date(),
             read: Boolean(m.read),
-            folder: folderId,
+            folder: storedFolder(m.folder, folderId),
             important: Boolean(m.important),
             flagged: Boolean(m.flagged),
             conversationId: m.conversationId || '',

@@ -27,7 +27,7 @@ import emailEnrichmentService from '../services/ai/emailEnrichment.js';
 import { processEnrichmentBatch } from '../services/ai/enrichmentProcessor.js';
 import axios from 'axios';
 import emailService from '../services/emailService.js';
-import { saveOutlookMessages, getFolderThreads } from '../services/sync/folderSync.js';
+import { saveOutlookMessages, getFolderThreads, resolveFolderId } from '../services/sync/folderSync.js';
 import { startAccountSync, getSyncStatus } from '../services/sync/syncJobs.js';
 import { ensureSubscriptionForAccount } from '../services/outlook/outlookSubscriptionService.js';
 import { debug } from '../utils/logger.js';
@@ -286,29 +286,31 @@ export const initMailSocket = (socket, io) => {
       try {
         const userId = worxstreamUserId;
         const [token, user] = await Promise.all([getToken(userId, email, 'outlook'), User.findOne({ worxstreamUserId: userId })]);
-        const key = `${socket.id}-${folderId}`;
         let messages = [];
         let hasMore = false;
 
         if (token && user) {
+          // A name like "Inbox" becomes the folder's real id: everything is stored and read under that one value.
+          const folder = await resolveFolderId(user, email, folderId, token);
+          const key = `${socket.id}-${folder}`;
           // Page 1 starts from the newest page of Outlook again; a link kept from an earlier load would return page 2.
           if (page === 1) folderPaginationMap.delete(key);
 
           // One more page from Outlook into Mongo.
           const pull = async () => {
-            const { messages: batch, nextLink } = await getMessagesByFolder(token, folderId, folderPaginationMap.get(key) || null);
+            const { messages: batch, nextLink } = await getMessagesByFolder(token, folder, folderPaginationMap.get(key) || null);
             if (nextLink) folderPaginationMap.set(key, nextLink);
             else folderPaginationMap.delete(key);
-            await saveOutlookMessages(user, email, folderId, batch);
+            await saveOutlookMessages(user, email, folder, batch);
           };
 
           // Page 1 always refreshes from Outlook (new mail). Later pages only go to Outlook when Mongo does not hold
           // enough conversations yet; pages are counted in conversations, so one Outlook page may add fewer than a page.
           if (page === 1) await pull();
-          let result = await getFolderThreads({ user, email, folderId, page, pageSize: FOLDER_PAGE_SIZE, filters });
+          let result = await getFolderThreads({ user, email, folderId: folder, page, pageSize: FOLDER_PAGE_SIZE, filters });
           for (let i = 0; i < 5 && result.messages.length < FOLDER_PAGE_SIZE && folderPaginationMap.has(key); i++) {
             await pull();
-            result = await getFolderThreads({ user, email, folderId, page, pageSize: FOLDER_PAGE_SIZE, filters });
+            result = await getFolderThreads({ user, email, folderId: folder, page, pageSize: FOLDER_PAGE_SIZE, filters });
           }
           messages = result.messages;
           hasMore = result.hasMore || folderPaginationMap.has(key);

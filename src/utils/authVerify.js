@@ -17,10 +17,14 @@ const cache = new Map(); // tokenHash -> { user, expires }
 
 const hash = (token) => crypto.createHash('sha256').update(token).digest('hex');
 
-/** Dev-only identity used when worXstream is unreachable and NODE_ENV=development. */
+/** Dev-only identity used when worXstream is unreachable (see isDevFallbackAllowed). */
 export const DEV_USER = { id: 10000000021, email: 'dev@example.com', name: 'Development User' };
 
-export const isDevFallbackAllowed = () => process.env.NODE_ENV === 'development';
+/**
+ * Lets everyone in as DEV_USER when worXstream cannot be reached. Two switches are needed, so a wrong NODE_ENV on a
+ * server can never open the service by itself: NODE_ENV=development AND ALLOW_DEV_AUTH_FALLBACK=true (local use only).
+ */
+export const isDevFallbackAllowed = () => process.env.NODE_ENV === 'development' && process.env.ALLOW_DEV_AUTH_FALLBACK === 'true';
 
 /**
  * @param {string} token raw bearer token

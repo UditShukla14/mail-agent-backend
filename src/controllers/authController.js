@@ -6,6 +6,7 @@ import { authenticateUser } from '../middleware/auth.js';
 import { createMailSubscription } from '../services/outlook/outlookSubscriptionService.js';
 import { debug } from '../utils/logger.js';
 import { signState, verifyState, isAllowedCallbackUrl } from '../utils/oauthState.js';
+import { checkMailboxAvailable } from '../services/mailboxOwnership.js';
 
 dotenv.config();
 
@@ -112,7 +113,14 @@ export const outlookRedirect = async (req, res) => {
 
     const outlookUser = profileRes.data;
     const email = outlookUser.mail || outlookUser.userPrincipalName;
-    debug(`✅ User profile fetched: ${email}`);
+    debug('✅ User profile fetched');
+
+    // Several people of one company may share a mailbox; two companies may not (each would see the other's mail).
+    const availability = await checkMailboxAvailable(worxstreamUserId, email);
+    if (!availability.ok) {
+      console.warn(`⚠️ Connect refused for user ${worxstreamUserId}: the mailbox is already connected elsewhere (${availability.reason})`);
+      throw Object.assign(new Error('Mailbox already connected to another company'), { code: 'MAILBOX_IN_USE' });
+    }
 
     debug('🔄 Saving tokens...');
     const saved = await saveToken(worxstreamUserId, email, { access_token, refresh_token, expires_in }, 'outlook');
@@ -172,16 +180,19 @@ export const outlookRedirect = async (req, res) => {
       </html>
     `);
   } catch (err) {
-    console.error('❌ Outlook OAuth error:', err?.response?.data || err.message);
+    const inUse = err.code === 'MAILBOX_IN_USE';
+    if (!inUse) console.error('❌ Outlook OAuth error:', err?.response?.data || err.message);
 
     if (callbackUrl) {
       const redirectUrl = new URL(callbackUrl);
-      redirectUrl.searchParams.set('error', 'oauth_failed');
-      redirectUrl.searchParams.set('error_details', 'Could not connect the account');
+      redirectUrl.searchParams.set('error', inUse ? 'mailbox_in_use' : 'oauth_failed');
+      redirectUrl.searchParams.set('error_details', inUse
+        ? 'This mailbox is already connected to another company or cannot be verified. Ask its other user to disconnect it first.'
+        : 'Could not connect the account');
       return res.redirect(redirectUrl.toString());
     }
 
-    res.status(500).send(`
+    res.status(inUse ? 409 : 500).send(`
       <html>
         <head>
           <title>Connection Failed</title>

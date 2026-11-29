@@ -90,7 +90,7 @@ describe('mail queries stay inside one user', () => {
   it('saveOutlookMessages filters by user', async () => {
     let ops;
     Email.bulkWrite = async (o) => { ops = o; return { upsertedCount: 1, modifiedCount: 0 }; };
-    await saveOutlookMessages({ _id: 'u1' }, 'me@x.com', 'inbox', [{ id: 'm1' }]);
+    await saveOutlookMessages({ _id: 'u1' }, 'me@x.com', 'AAMkAD-real-folder-id', [{ id: 'm1' }]);
     assert.equal(ops[0].updateOne.filter.userId, 'u1');
   });
 

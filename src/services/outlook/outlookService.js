@@ -364,7 +364,7 @@ async function getMessagesByFolder(accessToken, folderId, nextLink = null, top =
   try {
     const url = nextLink
       ? nextLink
-      : `https://graph.microsoft.com/v1.0/me/mailFolders/${folderId}/messages?$top=${top}&$orderby=receivedDateTime desc&$select=id,subject,from,toRecipients,ccRecipients,bccRecipients,bodyPreview,body,receivedDateTime,isRead,importance,flag,conversationId,hasAttachments`;
+      : `https://graph.microsoft.com/v1.0/me/mailFolders/${folderId}/messages?$top=${top}&$orderby=receivedDateTime desc&$select=id,subject,from,toRecipients,ccRecipients,bccRecipients,bodyPreview,body,receivedDateTime,isRead,importance,flag,conversationId,hasAttachments,parentFolderId`;
 
     const res = await retryTransient(() => axios.get(url, {
       headers: { Authorization: `Bearer ${accessToken}` }
@@ -382,7 +382,8 @@ async function getMessagesByFolder(accessToken, folderId, nextLink = null, top =
         content: msg.body?.content || '',
         timestamp: msg.receivedDateTime,
         read: msg.isRead || false,
-        folder: folderId,
+        // The folder Outlook says the message is in (a real id), never the name the caller asked with ("Inbox")
+        folder: msg.parentFolderId || folderId,
         important: msg.importance === "high",
         flagged: msg.flag?.flagStatus === "flagged",
         conversationId: msg.conversationId || '',
