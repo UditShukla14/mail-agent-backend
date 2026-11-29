@@ -5,6 +5,7 @@ import { analyzeEmail, AgentError } from '../../agents/index.js';
 import { ravenBilling } from '../billing/ravenBilling.js';
 import { companyOf } from '../companies.js';
 import { debug } from '../../utils/logger.js';
+import { isAnalysed } from './analysedState.js';
 
 const lastRefusalLog = new Map(); // companyId -> time of the last 'analysis refused' warning
 
@@ -32,7 +33,7 @@ class EmailEnrichmentService {
     if (!email || !email.email || !email.userId) {
       throw new Error('Invalid email object - missing required fields');
     }
-    if (!forceReprocess && email.isProcessed && email.aiMeta?.summary) {
+    if (!forceReprocess && isAnalysed(email)) {
       debug('⏭️ Email already enriched, skipping:', email.id);
       return email;
     }

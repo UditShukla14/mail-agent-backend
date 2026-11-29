@@ -4,6 +4,7 @@ import emailEnrichmentService from './emailEnrichment.js';
 import User from '../../models/User.js';
 import EmailAccount from '../../models/EmailAccount.js';
 import { debug } from '../../utils/logger.js';
+import { isAnalysed } from './analysedState.js';
 
 class EnrichmentQueueService {
   constructor() {
@@ -86,10 +87,10 @@ class EnrichmentQueueService {
     const enrichedEmails = await Email.find({
       id: { $in: emailIds },
       userId: { $in: [...new Set(emails.map((e) => String(e.userId)))] },
-      $or: [
-        { 'aiMeta.enrichedAt': { $exists: true }, 'aiMeta.error': { $exists: false } },
-        { isProcessed: true }
-      ]
+      // Same rule as isAnalysed(): a summary, the time it was made, and no error
+      'aiMeta.summary': { $nin: [null, ''] },
+      'aiMeta.enrichedAt': { $ne: null },
+      'aiMeta.error': { $in: [null, ''] },
     }).select('id');
 
     const enrichedIds = new Set(enrichedEmails.map(e => e.id));
@@ -144,11 +145,7 @@ class EnrichmentQueueService {
       }
 
       // Check if already processed
-      const isProcessed = email.aiMeta && 
-                         email.aiMeta.version === '1.0' && 
-                         email.aiMeta.enrichedAt &&
-                         email.isProcessed;
-      if (isProcessed) {
+      if (isAnalysed(email)) {
         return false;
       }
 

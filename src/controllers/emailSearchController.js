@@ -16,7 +16,7 @@ const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$
 const truthy = (value) => value === true || value === 'true' || value === '1';
 
 /** Reads from the stored mailbox only (no provider call): the list is what the mail page already synced. */
-export function buildSearchQuery({ userId, accountEmails, params }) {
+export function buildSearchQuery({ userId, accountEmails, params, text = false }) {
   const query = { userId, email: { $in: accountEmails } };
 
   if (params.email && accountEmails.includes(params.email)) query.email = params.email;
@@ -43,8 +43,13 @@ export function buildSearchQuery({ userId, accountEmails, params }) {
   if (params.to) and.push({ $or: [{ to: { $regex: escapeRegex(params.to), $options: 'i' } }, { cc: { $regex: escapeRegex(params.to), $options: 'i' } }] });
   if (params.subject) and.push({ subject: { $regex: escapeRegex(params.subject), $options: 'i' } });
   if (params.q) {
-    const rx = { $regex: escapeRegex(params.q), $options: 'i' };
-    and.push({ $or: [{ subject: rx }, { from: rx }, { to: rx }, { preview: rx }, { 'aiMeta.summary': rx }] });
+    if (text) {
+      // Word search through the text index (fast, reads no bodies). Whole words only: "invoice" finds "Invoice 4471", "inv" does not.
+      query.$text = { $search: String(params.q).slice(0, 200) };
+    } else {
+      const rx = { $regex: escapeRegex(params.q), $options: 'i' };
+      and.push({ $or: [{ subject: rx }, { from: rx }, { to: rx }, { preview: rx }, { 'aiMeta.summary': rx }] });
+    }
   }
   if (and.length) query.$and = and;
   return query;
@@ -69,6 +74,8 @@ const summarize = (doc) => ({
   email: doc.email,
   folder: doc.folder,
   from: doc.from,
+  to: doc.to || '',
+  cc: doc.cc || '',
   subject: doc.subject || '(No Subject)',
   timestamp: doc.timestamp ? new Date(doc.timestamp).toISOString() : null,
   read: Boolean(doc.read),
@@ -84,6 +91,7 @@ const summarize = (doc) => ({
         priority: doc.aiMeta.priority || null,
         sentiment: doc.aiMeta.sentiment || null,
         actionItems: doc.aiMeta.actionItems || [],
+        enrichedAt: doc.aiMeta.enrichedAt || null,
       }
     : null,
 });
@@ -116,13 +124,23 @@ export const searchEmails = async (req, res) => {
     }
     const limit = clampLimit(req.query.limit);
     const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
-    const query = buildSearchQuery({ userId: scope.user._id, accountEmails: scope.accountEmails, params: req.query });
-
-    const [docs, total] = await Promise.all([
-      Email.find(query).sort({ timestamp: -1 }).skip((page - 1) * limit).limit(limit).lean(),
-      Email.countDocuments(query),
-    ]);
-    res.json({ success: true, data: { emails: docs.map(summarize), total, page, limit } });
+    const run = (text) => {
+      const query = buildSearchQuery({ userId: scope.user._id, accountEmails: scope.accountEmails, params: req.query, text });
+      return Promise.all([
+        Email.find(query).sort({ timestamp: -1 }).skip((page - 1) * limit).limit(limit).lean(),
+        Email.countDocuments(query),
+      ]);
+    };
+    let found;
+    try {
+      found = await run(Boolean(req.query.q));
+    } catch (error) {
+      // The text index is built by `npm run migrate:indexes`; until it exists, search the slower way instead of failing.
+      if (req.query.q && (error.code === 27 || /text index/i.test(error.message))) found = await run(false);
+      else throw error;
+    }
+    const [docs, total] = found;
+    res.json({ success: true, data: { emails: docs.map(summarize), total, page, limit, hasMore: page * limit < total } });
   } catch (error) {
     console.error('Error searching emails:', error.message);
     res.status(500).json({ success: false, error: 'Failed to search emails' });

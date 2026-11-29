@@ -77,3 +77,26 @@ describe('latestMessageText', () => {
     assert.match(latestMessageText('From: a\nSent: b\nbody'), /From: a/);
   });
 });
+
+describe('word search through the text index', () => {
+  const base = { userId: 'u1', accountEmails: ['a@x.com'] };
+
+  it('uses $text (no regex over bodies) and caps the search text', () => {
+    const q = buildSearchQuery({ ...base, params: { q: 'invoice 4471' }, text: true });
+    assert.deepEqual(q.$text, { $search: 'invoice 4471' });
+    assert.equal(q.$and, undefined);
+    assert.equal(buildSearchQuery({ ...base, params: { q: 'x'.repeat(500) }, text: true }).$text.$search.length, 200);
+  });
+
+  it('still names the user and the allowed mailboxes, which the text index needs and the rules require', () => {
+    const q = buildSearchQuery({ ...base, params: { q: 'invoice', email: 'victim@else.com' }, text: true });
+    assert.equal(q.userId, 'u1');
+    assert.deepEqual(q.email, { $in: ['a@x.com'] });
+  });
+
+  it('without text mode the old regex search is unchanged', () => {
+    const q = buildSearchQuery({ ...base, params: { q: 'x+y' } });
+    assert.equal(q.$text, undefined);
+    assert.ok(q.$and[0].$or.some((c) => c.subject));
+  });
+});

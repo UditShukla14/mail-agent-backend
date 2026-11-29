@@ -4,8 +4,8 @@
  *  1. Read every folder (sub-folders too), with message bodies, for mail received between `since` and `until`, and
  *     write each message to Mongo with Outlook's current values (immutable id, folder, conversation, read state, flags,
  *     attachment flag, body).
- *  2. The AI fields (aiMeta, isProcessed) stay in the documents but their values are reset, so the messages are analysed
- *     again from scratch.
+ *  2. The AI fields (aiMeta, isProcessed) are left exactly as they are: mail that was analysed keeps its analysis and is
+ *     never analysed again unless the user asks.
  *  3. Only when every folder was read completely: delete every other stored message of the account (older than the range,
  *     deleted in Outlook, stored under an old id) and forget the saved delta links.
  *
@@ -68,11 +68,10 @@ export async function runCleanResync({
                   timestamp: r.timestamp ? new Date(r.timestamp) : new Date(),
                   read: r.read, important: r.important, flagged: r.flagged,
                   conversationId: r.conversationId, hasAttachments: r.hasAttachments,
-                  // the AI fields stay; their values start again
-                  aiMeta: {},
-                  isProcessed: false,
                   updatedAt: new Date(),
                 },
+                // A new row starts unanalysed; an existing row keeps its analysis
+                $setOnInsert: { isProcessed: false },
               },
               upsert: true,
             },

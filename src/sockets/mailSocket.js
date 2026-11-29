@@ -30,6 +30,7 @@ import { saveOutlookMessages, getFolderThreads, resolveFolderId } from '../servi
 import { startAccountSync, getSyncStatus } from '../services/sync/syncJobs.js';
 import { ensureSubscriptionForAccount } from '../services/outlook/outlookSubscriptionService.js';
 import { debug } from '../utils/logger.js';
+import { isAnalysed } from '../services/ai/analysedState.js';
 
 // Inline images already fetched, so reopening a message shows its pictures at once (small, per process).
 const INLINE_CACHE_MAX = 30;
@@ -180,7 +181,8 @@ export const initMailSocket = (socket, io) => {
       for (const id of ids.filter((i) => !found.has(i))) {
         socket.emit('mail:enrichmentStatus', { messageId: id, status: 'error', message: 'Message not found', error: true });
       }
-      const targets = forceReanalyze ? messages : messages.filter((msg) => !msg.aiMeta?.enrichedAt || msg.aiMeta?.error);
+      // Mail that already has its analysis is handed back as it is. Only Re-analyse (forceReanalyze) analyses it again.
+      const targets = forceReanalyze ? messages : messages.filter((msg) => !isAnalysed(msg));
       const done = messages.filter((msg) => !targets.includes(msg));
 
       // Already analysed: just hand the stored result back so the UI can show it.
