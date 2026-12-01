@@ -1,9 +1,10 @@
 import { getToken } from '../utils/tokenManager.js';
-import { sendEmail } from '../services/outlook/outlookService.js';
+import { latestMessageInConversation, replyInConversation, sendMessageWithIds } from '../services/outlook/outlookService.js';
 
 const EMAIL_RE = /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/;
 const MAX_RECIPIENTS = 50; // per list
 const MAX_BODY_CHARS = 500_000;
+const MAX_CONVERSATION_ID = 400;
 
 // Accept "a@x.com, b@y.com" or ["a@x.com","b@y.com"]; returns a comma string or { error } if invalid.
 function normalizeList(value) {
@@ -29,9 +30,16 @@ const remember = (key, entry) => {
 };
 export const __clearIdempotencyForTests = () => seen.clear();
 
-/** POST /service/send — send a mail from a user's connected mailbox. Never logs recipients/subject/body. */
+/**
+ * POST /service/send — send a mail from a user's connected mailbox. Never logs recipients/subject/body.
+ *
+ * Threading: the answer carries `conversationId`. Pass it back as `conversationId` on a later send and the mail goes out
+ * as a REPLY to the newest message of that conversation, so the customer sees one thread. The conversation lives in the
+ * sending mailbox: another mailbox cannot continue it. If it is not found, `onMissingThread` decides: "new" (default)
+ * starts a new thread (`threaded: false`), "fail" answers 409 THREAD_NOT_FOUND and sends nothing.
+ */
 export async function sendMail(req, res) {
-  const { from, to, cc, bcc, subject, body, contentType } = req.body || {};
+  const { from, to, cc, bcc, subject, body, contentType, conversationId, onMissingThread = 'new' } = req.body || {};
 
   if (!from || !EMAIL_RE.test(String(from).trim())) {
     return res.status(422).json({ success: false, error: '`from` (a connected mailbox address) is required', code: 'VALIDATION' });
@@ -45,6 +53,12 @@ export async function sendMail(req, res) {
   }
   if (contentType && !['html', 'text'].includes(String(contentType).toLowerCase())) {
     return res.status(422).json({ success: false, error: '`contentType` must be "html" or "text"', code: 'VALIDATION' });
+  }
+  if (conversationId != null && (typeof conversationId !== 'string' || !conversationId.trim() || conversationId.length > MAX_CONVERSATION_ID)) {
+    return res.status(422).json({ success: false, error: '`conversationId` must be the text returned by an earlier send', code: 'VALIDATION' });
+  }
+  if (!['new', 'fail'].includes(onMissingThread)) {
+    return res.status(422).json({ success: false, error: '`onMissingThread` must be "new" or "fail"', code: 'VALIDATION' });
   }
 
   const rawKey = String(req.headers['idempotency-key'] || '').trim().slice(0, 128);
@@ -76,19 +90,28 @@ export async function sendMail(req, res) {
       return reply(404, { success: false, error: 'No connected Outlook mailbox for this user and address', code: 'MAILBOX_NOT_CONNECTED' });
     }
 
-    const result = await sendEmail(token, {
-      to: toN.list, cc: ccN.list, bcc: bccN.list,
-      subject: typeof subject === 'string' ? subject : '',
-      body, contentType,
-    });
-    console.log(`[service-send] user=${req.serviceUserId} request=${req.requestId || '-'} ok=${result.success}`);
+    const message = { to: toN.list, cc: ccN.list, bcc: bccN.list, subject: typeof subject === 'string' ? subject : '', body, contentType };
 
-    if (!result.success) {
-      return reply(502, { success: false, error: 'Mail provider rejected or failed to send', code: 'SEND_FAILED' });
+    // Continue the conversation when asked and when it can be found in this mailbox.
+    const replyTo = conversationId ? await latestMessageInConversation(token, conversationId.trim()) : null;
+    if (conversationId && !replyTo && onMissingThread === 'fail') {
+      return reply(409, { success: false, error: 'The conversation was not found in this mailbox; nothing was sent', code: 'THREAD_NOT_FOUND' });
     }
-    return reply(202, { success: true, message: 'Mail accepted for delivery', requestId: req.requestId });
+
+    const sent = replyTo ? await replyInConversation(token, replyTo, message) : await sendMessageWithIds(token, message);
+    const threaded = Boolean(replyTo);
+    console.log(`[service-send] user=${req.serviceUserId} request=${req.requestId || '-'} ok=true threaded=${threaded}`);
+    return reply(202, {
+      success: true,
+      message: 'Mail accepted for delivery',
+      requestId: req.requestId,
+      messageId: sent.messageId,
+      conversationId: sent.conversationId,
+      internetMessageId: sent.internetMessageId,
+      threaded,
+    });
   } catch (error) {
-    console.error('[service-send] unexpected error:', error.message);
-    return reply(500, { success: false, error: 'Internal error', code: 'INTERNAL' });
+    console.error(`[service-send] user=${req.serviceUserId} request=${req.requestId || '-'} failed: ${error?.response?.status || error.message}`);
+    return reply(502, { success: false, error: 'Mail provider rejected or failed to send', code: 'SEND_FAILED' });
   }
 }

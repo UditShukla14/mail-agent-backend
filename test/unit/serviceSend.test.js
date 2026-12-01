@@ -51,7 +51,11 @@ describe('sendMail idempotency', () => {
     __clearIdempotencyForTests();
 
     let posts = 0;
-    axios.post = async () => { posts += 1; return {}; };
+    // A send is now: create the draft, then send it. Count the sends.
+    axios.post = async (url) => {
+      if (String(url).endsWith('/send')) { posts += 1; return {}; }
+      return { data: { id: `draft${posts}`, conversationId: 'conv1', internetMessageId: '<id@x>' } };
+    };
     Token.findOne = async () => ({ access_token: 'a', refresh_token: 'r', expires_in: 3600, timestamp: Date.now() });
 
     const call = async (headers = {}) => {

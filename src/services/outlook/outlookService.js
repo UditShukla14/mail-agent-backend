@@ -734,4 +734,89 @@ export const deleteMessage = async (token, messageId) => {
   }
 };
 
+// ---- Sending with ids, and sending into an existing conversation (used by /service/send) -------------------------------
+
+const GRAPH = 'https://graph.microsoft.com/v1.0';
+const graphHeaders = (accessToken, extra = {}) => ({ Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json', ...extra });
+const recipientList = (list) => String(list || '').split(',').map((a) => a.trim()).filter(Boolean).map((address) => ({ emailAddress: { address } }));
+
+/** Remove a draft that was created but not sent, so a failed send leaves nothing behind in the mailbox. */
+async function discardDraft(accessToken, messageId) {
+  try {
+    await axios.delete(`${GRAPH}/me/messages/${encodeURIComponent(messageId)}`, { headers: graphHeaders(accessToken) });
+  } catch {
+    /* best effort: the draft stays in Drafts at worst */
+  }
+}
+
+const idsOf = (message) => ({ messageId: message.id, conversationId: message.conversationId, internetMessageId: message.internetMessageId });
+
+/**
+ * Sends a NEW message and returns its ids. Outlook's plain send answers with nothing, so the message is created as a draft
+ * first (that gives its id and conversation id) and then sent. A conversation id is what lets later mails join this thread.
+ * Not retried: a repeated create would leave a second draft.
+ */
+export async function sendMessageWithIds(accessToken, { to, cc, bcc, subject = '', body, contentType }) {
+  const created = await axios.post(`${GRAPH}/me/messages`, {
+    subject,
+    body: { contentType: resolveGraphBodyContentType(contentType, body), content: body },
+    toRecipients: recipientList(to),
+    ccRecipients: recipientList(cc),
+    bccRecipients: recipientList(bcc),
+  }, { headers: graphHeaders(accessToken) });
+  const draft = created.data;
+  try {
+    await axios.post(`${GRAPH}/me/messages/${encodeURIComponent(draft.id)}/send`, undefined, { headers: graphHeaders(accessToken) });
+  } catch (error) {
+    await discardDraft(accessToken, draft.id);
+    throw error;
+  }
+  return idsOf(draft);
+}
+
+/** The newest message of a conversation in this mailbox (any folder, drafts ignored), or null when there is none. */
+export async function latestMessageInConversation(accessToken, conversationId) {
+  const id = String(conversationId || '').replace(/'/g, "''");
+  const res = await retryTransient(() => axios.get(`${GRAPH}/me/messages`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+    params: { $filter: `conversationId eq '${id}'`, $select: 'id,receivedDateTime,isDraft', $top: 50 },
+  }));
+  const sent = (res.data.value || []).filter((m) => !m.isDraft);
+  sent.sort((a, b) => new Date(b.receivedDateTime) - new Date(a.receivedDateTime));
+  return sent[0]?.id ?? null;
+}
+
+/** Puts our HTML at the top of a reply draft's body, above the quoted earlier messages (inside its <body> when it has one). */
+export function insertAboveQuote(draftHtml, ourHtml) {
+  const html = String(draftHtml || '');
+  const open = /<body[^>]*>/i.exec(html);
+  const gap = `${ourHtml}<br>`;
+  return open ? `${html.slice(0, open.index + open[0].length)}${gap}${html.slice(open.index + open[0].length)}` : `${gap}${html}`;
+}
+
+/**
+ * Sends `body` as a reply to one message, so it joins that message's conversation: Outlook builds the reply draft with the
+ * threading headers and the quoted history; only the text on top and the recipients are ours. Recipients come from the
+ * caller, never from the message being answered (that may be the customer's own reply, or a CC's).
+ */
+export async function replyInConversation(accessToken, messageId, { to, cc, bcc, body, contentType }) {
+  const headers = graphHeaders(accessToken, { Prefer: 'outlook.body-content-type="html"' });
+  const created = await axios.post(`${GRAPH}/me/messages/${encodeURIComponent(messageId)}/createReply`, {}, { headers });
+  const draft = created.data;
+  try {
+    const ours = resolveGraphBodyContentType(contentType, body) === 'HTML' ? body : `<div style="white-space:pre-wrap">${escapeHtml(body)}</div>`;
+    await axios.patch(`${GRAPH}/me/messages/${encodeURIComponent(draft.id)}`, {
+      body: { contentType: 'HTML', content: insertAboveQuote(draft.body?.content, ours) },
+      toRecipients: recipientList(to),
+      ccRecipients: recipientList(cc),
+      bccRecipients: recipientList(bcc),
+    }, { headers });
+    await axios.post(`${GRAPH}/me/messages/${encodeURIComponent(draft.id)}/send`, undefined, { headers });
+  } catch (error) {
+    await discardDraft(accessToken, draft.id);
+    throw error;
+  }
+  return idsOf(draft);
+}
+
 export { sendEmail, replyToEmail, replyAllToEmail, getMailFolders, getMessageById, getMessagesByFolder, markMessageRead, markMessageImportant, getAttachmentsByMessageId };
